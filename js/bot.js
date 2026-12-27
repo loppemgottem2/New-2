@@ -8,11 +8,10 @@
 //  (which matters: slow edges don't cut), aim better, block more and
 //  keep better distance.
 // =====================================================================
-import { V3, clamp, lerp, wrapAngle } from './math.js';
+import { V3, clamp, lerp } from './math.js';
 import { SWORD_GEO, SWORD_GUARD } from './fighter.js';
 import { CONFIG } from './config.js';
 
-const TAU = Math.PI * 2;
 
 export class Bot {
   constructor(level = 5, rng = Math.random) {
@@ -119,7 +118,7 @@ export class Bot {
       this.plan.t += dt * this.swingSpeedNow;
       const p = this.plan.pts;
       let k = 0; while (k < p.length - 1 && p[k + 1][0] < this.plan.t) k++;
-      if (k >= p.length - 1) { sx = p[p.length - 1][1]; sy = p[p.length - 1][2]; this.plan = null; this.cool = lerp(1.3, 0.45, this.aggression) + this.rng() * 0.5; }
+      if (k >= p.length - 1) { sx = p[p.length - 1][1]; sy = p[p.length - 1][2]; this.plan = null; this.cool = lerp(1.9, 0.5, this.aggression) + this.rng() * 0.6; }
       else {
         const a = p[k], b = p[k + 1], u = clamp((this.plan.t - a[0]) / Math.max(1e-4, b[0] - a[0]), 0, 1);
         sx = a[1] + (b[1] - a[1]) * u; sy = a[2] + (b[2] - a[2]) * u;
@@ -140,8 +139,8 @@ export class Bot {
     const k = this.k;
     // swing speed: low levels are slow (slow edges often fail to cut)
     this.swingSpeedNow = lerp(0.55, 1.15, this.swingSpeed) * (0.85 + rnd() * 0.3);
-    const strike = lerp(0.42, 0.17, k);    // seconds for the cutting part of the swing
-    const wind = lerp(0.55, 0.22, k);
+    const strike = lerp(0.42, 0.2, k);    // seconds for the cutting part of the swing
+    const wind = lerp(0.65, 0.36, k); // the arms need this long to get the sword there
     // where is the opponent's blade? a raised guard covers the head and chest,
     // a lowered one leaves the top open. Good bots attack where the blade isn't.
     const guardHigh = seen.tip.y > seen.pos.y + 0.25;
@@ -155,7 +154,7 @@ export class Bot {
     const G = [SWORD_GUARD.x, SWORD_GUARD.y];
     const path = (wp) => { const pts = [[0, G[0], G[1]]]; let t = 0; for (const [dt, x, y] of wp) { t += dt; pts.push([t, x, y]); } return pts; };
     const slash = (dir, y) => path([[wind, dir * 0.95, y + 0.15], [0.08, dir * 0.95, y + 0.12], [strike, -dir * 0.95, y]]);
-    const stab = (aimY) => path([[wind * 0.8, 0, aimY + 0.4], [wind * 0.2, 0, aimY + 0.28], [strike * 0.45, 0, aimY], [0.35, 0, aimY]]);
+    const stab = (aimY) => path([[wind * 0.8, 0, aimY + 0.45], [wind * 0.2, 0, aimY + 0.38], [strike * 0.6, 0, aimY], [0.6, 0, aimY]]);
     let pts;
     switch (kind) {
       case 'slashRL': pts = slash(1, 0.1); break;
@@ -170,7 +169,8 @@ export class Bot {
       case 'stabHead': pts = stab(0.14); break;
       default: pts = stab(0.0); // stab at the chest
     }
-    pts.push([pts[pts.length - 1][0] + 0.25, G[0], G[1]]);
+    pts.push([pts[pts.length - 1][0] + 0.12, pts[pts.length - 1][1], pts[pts.length - 1][2]]); // follow through
+    pts.push([pts[pts.length - 1][0] + 0.3, G[0], G[1]]);
     this.plan = { kind, pts, t: 0 };
   }
 }

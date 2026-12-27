@@ -72,7 +72,7 @@ export const SWORD_GEO = {
 };
 
 // sword stick value for the upright guard (what "no thumb on the stick" means)
-export const SWORD_GUARD = { x: 0, y: 0.86 };
+export const SWORD_GUARD = { x: 0, y: 0.72 };
 
 // ---------------------------------------------------------------------
 //  Small helpers
@@ -208,9 +208,10 @@ export class Fighter {
     this.fallen = false; this.fallenTime = 0; this.gettingUp = 0;
     this.time = 0;
     this.lastHitTime = -10;
+    this.bind = 1;           // <1 while the blade is caught in flesh (set by combat)
     this.pedestal = !!o.pedestal; // menu mode: never walk
     this._initControl();
-    this._build(o);
+    this._build();
   }
 
   // ------------------------------------------------------------- build
@@ -365,12 +366,18 @@ export class Fighter {
     this.facing = this.yaw;
     this.gait = {
       swing: null, phase: 0, start: new V3(), target: new V3(), dur: CONFIG.FIGHTER.STEP_TIME,
-      cooldown: 0, lastSwing: 'L', stepCount: 0,
+      cooldown: 0, lastSwing: 'L', stepCount: 0, hop: 0,
     };
     this.com = new V3(); this.comVel = new V3();
     this.swTargetPos = this.swTargetPos || new V3(); this.swTargetQ = this.swTargetQ || new Quat();
     this.tipDir = new V3(0, 1, 0); this.prevTipDir = new V3(0, 1, 0); this.edgeDir = new V3(0, 0, 1);
-    this.stickSmooth = { x: SWORD_GUARD.x, y: SWORD_GUARD.y };
+    this.aim = { x: SWORD_GUARD.x, y: SWORD_GUARD.y, vx: 0, vy: 0, tx: SWORD_GUARD.x, ty: SWORD_GUARD.y }; // where the arms are swinging to (has weight)
+    this.poised = false;
+    this.reachOut = 0;                 // 0 = arms chambered, 1 = arms fully extended (thrust)
+    this.moveVel = new V3();           // smoothed walking velocity
+    this.bodyYaw = this.yaw; this.backing = false;
+    this.stagger = 0;                  // m the body hangs outside its feet
+    this.brace = 1;                    // 1 = in control, 0 = limp (falling or lying down)
   }
 
   get attachedBodies() { return this.bodies.filter((b) => b === this.sword ? this.swordHeld : !this.detached[b.limb]); }
@@ -385,40 +392,68 @@ export class Fighter {
     this.attachedMass = m;
   }
 
-  heading(out) { return out.set(Math.sin(this.facing), 0, Math.cos(this.facing)); }
+  heading(out) { return out.set(Math.sin(this.bodyYaw), 0, Math.cos(this.bodyYaw)); } // where the hips point
 
-  // world-space sword target from the stick (tip direction on a frontal hemisphere)
+  // The arms have weight: the aim point chases the thumb like a critically damped mass
+  // with a top speed, so a flick becomes one committed swing instead of a teleport.
+  _moveAim(dt) {
+    const a = this.aim, C = CONFIG.SWORD;
+    let tx = this.input.sx, ty = this.input.sy;
+    const l = Math.hypot(tx, ty); if (l > 1) { tx /= l; ty /= l; }
+    const w = C.AIM_RATE;
+    let ax = (tx - a.x) * w * w - a.vx * 2 * w, ay = (ty - a.y) * w * w - a.vy * 2 * w;
+    const am = Math.hypot(ax, ay); if (am > C.AIM_ACCEL) { ax *= C.AIM_ACCEL / am; ay *= C.AIM_ACCEL / am; }
+    a.vx += ax * dt; a.vy += ay * dt;
+    const vm = Math.hypot(a.vx, a.vy); if (vm > C.AIM_SPEED) { a.vx *= C.AIM_SPEED / vm; a.vy *= C.AIM_SPEED / vm; }
+    a.x += a.vx * dt; a.y += a.vy * dt;
+    const r = Math.hypot(a.x, a.y);
+    if (r > 1) { // stay on the rim and lose the outward speed
+      a.x /= r; a.y /= r;
+      const out = a.vx * a.x + a.vy * a.y; if (out > 0) { a.vx -= out * a.x; a.vy -= out * a.y; }
+    }
+    // thumb resting in the middle (not just passing through) = a thrust
+    const moved = Math.hypot(tx - a.tx, ty - a.ty) / dt; a.tx = tx; a.ty = ty;
+    this.poised = Math.hypot(tx, ty) < 0.36 && moved < 1.2;
+    // aim settled on it = push the point forward
+    const still = 1 - smoothstep((Math.hypot(a.vx, a.vy) - 0.6) / 1.6);
+    const want = smoothstep((0.36 - Math.min(1, r)) / 0.24) * still;
+    this.reachOut += clamp(want - this.reachOut, -3.2 * dt, C.THRUST_RATE * dt);
+  }
+
+  // world-space sword target from the aim point
   _computeSwordTarget(sx, sy, instant = false, dt = 1 / 60) {
     const torso = this.parts.torso;
-    // body heading from the actual torso (forward axis projected)
-    const tf = _d.set(0, 0, 1).applyQuat(torso.q); tf.y = 0;
-    if (tf.lenSq() < 1e-4) tf.set(Math.sin(this.facing), 0, Math.cos(this.facing));
-    tf.normalize();
-    const F = _e.copy(tf), R = _f.set(-F.z, 0, F.x); // right = F x Up
-    // The sword stick is a map of the half-dome in front of the fighter, seen from behind:
-    // stick up = tip up, down = tip down (in front), left/right = out to the sides,
-    // the middle = pointing straight at the opponent. The rim is 90 deg from forward,
-    // so the blade never goes behind the body. Releasing the stick = upright guard.
+    // directions are relative to where the fighter looks, not to the wobbling torso
+    const F = _e.set(Math.sin(this.facing), 0, Math.cos(this.facing));
+    if (this.fallen) { const tf = _d.set(0, 0, 1).applyQuat(torso.q); tf.y = 0; if (tf.lenSq() > 0.04) F.copy(tf.normalize()); }
+    const R = _f.set(-F.z, 0, F.x); // right = F x Up
+    // The sword stick is a map of the space in front of the fighter, seen from behind:
+    // the middle = straight at the opponent, up = tip up and (at the rim) back over the
+    // shoulder, left/right = out to the sides and a little behind, down = point low.
     const r = Math.min(1, Math.hypot(sx, sy));
     const phi = Math.atan2(sx, sy); // 0 = up, +pi/2 = right
-    const theta = r * 1.55;
+    const cu = Math.cos(phi);
+    const rim = cu >= 0 ? lerp(1.95, 2.2, cu) : lerp(1.95, 1.2, -cu);
+    const theta = rim * Math.pow(r, 1.2);
     const st = Math.sin(theta), ct = Math.cos(theta);
     const d = new V3().copy(F).scale(ct)
-      .addScaled(R, st * Math.sin(phi)).addScaled(UP, st * Math.cos(phi)).normalize();
+      .addScaled(R, st * Math.sin(phi)).addScaled(UP, st * cu).normalize();
     const dU = d.dot(UP), dR = d.dot(R), dF = d.dot(F);
-    // aiming at the opponent makes the arms reach out (thrust / stab)
-    const thrust = smoothstep((dF - 0.72) / 0.26);
-    // grip centre: in front of the belly, following the blade toward where it points
+    const thrust = instant ? 0 : this.reachOut;
+    const back = Math.max(0, -dF);                       // wound up behind the shoulder
+    const high = back * Math.max(0, dU);
+    // thumb in the middle: draw the hands back, ready to thrust. Slashing across: arms thrown out
+    const ahead = smoothstep((dF - 0.5) / 0.4) * (this.poised ? -0.12 : lerp(-0.08, 0.11, smoothstep((Math.hypot(this.aim.vx, this.aim.vy) - 0.8) / 2.5)));
+    // grip centre: in front of the belly, travelling with the blade
     const base = torso.pos;
     const P = this.swTargetPos.copy(base)
-      .addScaled(UP, -0.12 + 0.08 * Math.max(0, dU) + 0.08 * Math.max(0, -dU) + 0.07 * thrust)
-      .addScaled(F, 0.31 + 0.27 * thrust + 0.05 * Math.max(0, -dU) + 0.04 * Math.abs(dR))
-      .addScaled(R, 0.14 * dR - 0.02 * (1 - thrust));
-    this.thrust = thrust;
+      .addScaled(UP, -0.10 + 0.05 * Math.max(0, dU) + 0.62 * high + 0.10 * Math.abs(dR) + 0.05 * Math.max(0, -dU) + 0.15 * thrust)
+      .addScaled(F, 0.31 + ahead * (1 - thrust) + 0.20 * thrust + 0.04 * Math.max(0, -dU) - 0.06 * back)
+      .addScaled(R, 0.24 * dR - 0.02 * (1 - thrust));
     // keep within arm reach of both shoulders
     const sh = _a.copy(base).addScaled(UP, GEO.shoulderY - GEO.torsoY);
     const off = _b.subVectors(P, sh); const ol = off.len();
-    if (ol > 0.58) P.copy(sh).addScaled(off, 0.58 / ol);
+    if (ol > 0.6) P.copy(sh).addScaled(off, 0.6 / ol);
     // edge direction follows the motion of the tip
     this.prevTipDir.copy(this.tipDir);
     this.tipDir.copy(d);
@@ -432,12 +467,14 @@ export class Fighter {
       const speed = mv.len() / dt;
       if (speed > 0.8) {
         mv.normalize();
-        this.edgeDir.lerp(mv, Math.min(1, dt * 18 * Math.min(1, speed / 3)));
+        // the blade has two edges: lead with whichever is closer instead of spinning it round
+        if (mv.dot(this.edgeDir) < 0) mv.scale(-1);
+        this.edgeDir.lerp(mv, Math.min(1, dt * 22 * Math.min(1, speed / 3)));
       }
       // default edge: toward the front (or downward when the tip already points forward)
       _c.copy(F).addScaled(d, -F.dot(d));
       if (_c.lenSq() < 0.09) _c.set(0, -1, 0).addScaled(d, d.y);
-      if (_c.lenSq() > 1e-4) { _c.normalize(); this.edgeDir.lerp(_c, Math.min(1, dt * 1.5)); }
+      if (_c.lenSq() > 1e-4) { _c.normalize(); if (_c.dot(this.edgeDir) < 0) _c.scale(-1); this.edgeDir.lerp(_c, Math.min(1, dt * 1.5)); }
       this.edgeDir.addScaled(d, -this.edgeDir.dot(d));
       if (this.edgeDir.lenSq() < 1e-6) this.edgeDir.copy(UP).addScaled(d, -d.y);
       this.edgeDir.normalize();
@@ -488,7 +525,7 @@ export class Fighter {
     for (const side of ['R', 'L']) {
       const ft = this.parts['foot' + side];
       if (ft.grounded) ft.lastGround = this.time;
-      ft.planted = this.time - (ft.lastGround ?? -1) < 0.15;
+      ft.planted = this.time - (ft.lastGround ?? -1) < 0.08;
       ft.groundTime = ft.grounded ? (ft.groundTime || 0) + dt : 0; // continuous contact time
     }
     this._computeCOM();
@@ -501,11 +538,12 @@ export class Fighter {
     const tilt = Math.acos(clamp(tUp.y, -1, 1));
     this.tilt = tilt;
     const lowHead = P.head.pos.y < 0.85 && !this.detached.head;
-    if (!this.fallen && (tilt > FC.FALL_TILT || lowHead)) { this.fallen = true; this.fallenTime = 0; this.gettingUp = 0; }
+    const lowHips = torso.pos.y < 0.8;
+    if (!this.fallen && (tilt > FC.FALL_TILT || lowHead || lowHips)) { this.fallen = true; this.fallenTime = 0; this.gettingUp = 0; }
     if (this.fallen) {
       this.fallenTime += dt;
       if (this.fallenTime > FC.GETUP_DELAY && this.canGetUp()) this.gettingUp = Math.min(1, this.gettingUp + dt / 1.2);
-      if (tilt < 0.35 && torso.pos.y > 1.05) { this.fallen = false; this.gettingUp = 0; }
+      if (tilt < 0.35 && torso.pos.y > 1.0) { this.fallen = false; this.gettingUp = 0; }
     }
 
     // ---- facing
@@ -520,20 +558,49 @@ export class Fighter {
     const dyaw = wrapAngle(wantYaw - this.facing);
     this.facing = wrapAngle(this.facing + clamp(dyaw, -FC.TURN_RATE * dt, FC.TURN_RATE * dt));
 
+    this._moveIntent(dt);
+
     // ---- strength from limb state
     const legOK = { R: this._legStrength('R'), L: this._legStrength('L') };
 
     this._gaitUpdate(dt, legOK);
+    // Feet left behind: the muscles give way instead of fighting a fall that can't be stopped
+    const lost = this.pedestal ? 0 : smoothstep((this.stagger - FC.LOST_FROM) / (FC.LOST_AT - FC.LOST_FROM));
+    this.brace = this.fallen ? this.gettingUp : Math.min(1 - lost, this.brace + dt * 5);
     this._legsControl(dt, legOK);
     this._legPush(dt, legOK);
     this._torsoAssist(dt, tilt);
     this._armsControl(dt);
     // neck
-    const neckK = this.disabled.head ? 0 : 55;
+    const neckK = this.disabled.head ? 0 : 6 + 49 * this.brace;
     _q.setFromYaw(this.facing);
     _q2.setFromAxisAngle(1, 0, 0, 0.12); _q.multiply(_q2);
     J.neck.driveTarget.copy(_q);
     setDrive(J.neck, DRIVE_CHILD_WORLD, neckK, 18, 60);
+  }
+
+  // Smooth walking velocity, and which way the hips point. Going sideways the body turns
+  // part-way into the direction of travel (the blade keeps pointing at the opponent), so
+  // the legs can take real strides instead of shuffling.
+  _moveIntent(dt) {
+    const FC = CONFIG.FIGHTER;
+    const want = new V3(this.input.mx, 0, this.input.mz);
+    if (this.pedestal || this.fallen) want.set(0, 0, 0);
+    let l = want.len(); if (l > 1) { want.scale(1 / l); l = 1; }
+    let turn = 0;
+    if (l > 0.12) {
+      const rel = wrapAngle(Math.atan2(want.x, want.z) - this.facing), a = Math.abs(rel);
+      if (a > 2.1) this.backing = true; else if (a < 1.75) this.backing = false;
+      turn = clamp(this.backing ? wrapAngle(rel + Math.PI) : rel, -1.5, 1.5) * FC.HIP_TURN;
+      want.scale(FC.WALK_SPEED * lerp(1, this.backing ? FC.BACK_SPEED : FC.SIDE_SPEED, this.backing ? smoothstep((a - 1.2) / 1.2) : Math.sin(a)));
+    } else want.set(0, 0, 0);
+    const legs = Math.min(this._legStrength('R'), this._legStrength('L'));
+    want.scale(lerp(0.45, 1, legs));
+    const dv = want.sub(this.moveVel), m = dv.len(), maxD = FC.WALK_ACCEL * dt;
+    if (m > maxD) dv.scale(maxD / m);
+    this.moveVel.add(dv);
+    const yawWant = this.facing + turn;
+    this.bodyYaw = wrapAngle(this.bodyYaw + clamp(wrapAngle(yawWant - this.bodyYaw), -FC.TURN_RATE * dt, FC.TURN_RATE * dt));
   }
 
   canGetUp() {
@@ -550,96 +617,103 @@ export class Fighter {
     return s;
   }
 
-  footCenter(side, out) {
-    const f = this.parts['foot' + side];
-    return out.copy(f.pos);
-  }
-
   _gaitUpdate(dt, legOK) {
     const g = this.gait, FC = CONFIG.FIGHTER, P = this.parts;
     const F = this.heading(new V3()), R = new V3(-F.z, 0, F.x);
     g.cooldown -= dt;
-    const vd = new V3(this.input.mx, 0, this.input.mz);
-    if (this.pedestal) vd.set(0, 0, 0);
-    const vdLen = Math.min(1, vd.len());
-    if (vdLen > 0) vd.normalize().scale(vdLen * FC.WALK_SPEED);
-    this.desiredVel = vd;
+    const vd = this.moveVel; this.desiredVel = vd;
+    const speed = vd.len(), walking = speed > 0.12;
     const footR = P.footR.pos, footL = P.footL.pos;
-    const hc = Math.max(0.5, this.com.y);
-    const cp = new V3(this.com.x + this.comVel.x * Math.sqrt(hc / 9.81), 0, this.com.z + this.comVel.z * Math.sqrt(hc / 9.81));
+    // capture point: where the body is falling to
+    const w0 = Math.sqrt(Math.max(0.5, this.com.y) / 9.81);
+    const cp = new V3(this.com.x + this.comVel.x * w0, 0, this.com.z + this.comVel.z * w0);
     this.capturePoint = cp;
-    const canStepR = legOK.R > 0.3 && !this.detached.footR, canStepL = legOK.L > 0.3 && !this.detached.footL;
+    const canStep = { R: legOK.R > 0.3 && !this.detached.footR, L: legOK.L > 0.3 && !this.detached.footL };
+    // how far the falling body is outside the line between his (working) feet
+    const fa = canStep.L ? footL : footR, fb = canStep.R ? footR : footL;
+    const lx = fb.x - fa.x, lz = fb.z - fa.z, ll = lx * lx + lz * lz;
+    const lt = ll > 1e-6 ? clamp(((cp.x - fa.x) * lx + (cp.z - fa.z) * lz) / ll, 0, 1) : 0;
+    const outside = this.stagger = Math.hypot(cp.x - fa.x - lx * lt, cp.z - fa.z - lz * lt);
+
+    if (canStep.R !== canStep.L) return this._hopUpdate(dt, canStep.R ? 'R' : 'L', cp, vd, F, R);
 
     if (g.swing) {
-      g.phase += dt / g.dur;
       const side = g.swing;
-      // update target until late in the swing
-      if (g.phase < 0.7) this._stepTarget(side, cp, vd, F, R, g.target);
-      const swingFoot = P['foot' + side];
-      const landed = g.phase > 0.72 && swingFoot.grounded;
-      if (landed || g.phase > 1.8 || this.fallen || legOK[side] <= 0.3) {
-        g.lastSwing = side; g.swing = null; g.cooldown = vdLen > 0.1 ? 0 : 0.06; g.stepCount++;
+      // hurry when the body is getting away from the standing foot
+      const st = P['foot' + (side === 'R' ? 'L' : 'R')].pos;
+      const run = Math.hypot(cp.x - st.x, cp.z - st.z);
+      g.phase += (dt / g.dur) * (1 + 0.8 * smoothstep((run - 0.42) / 0.25));
+      if (g.phase < 0.8) this._stepTarget(side, vd, F, R, g.target);
+      const landed = g.phase > 0.7 && P['foot' + side].grounded;
+      if (landed || g.phase > 1.7 || this.fallen || legOK[side] <= 0.3) {
+        g.lastSwing = side; g.swing = null; g.cooldown = walking ? 0 : 0.05; g.stepCount++;
       }
     }
-    if (!g.swing && g.cooldown <= 0 && !this.fallen) {
-      // decide whether to step
-      let want = null;
-      const mid = new V3().addVectors(footR, footL).scale(0.5); mid.y = 0;
-      const err = new V3().subVectors(cp, mid); err.y = 0;
-      const errF = err.dot(F), errR = err.dot(R);
-      const feetSep = new V3().subVectors(footR, footL); feetSep.y = 0;
-      const sepR = feetSep.dot(R), sepF = feetSep.dot(F);
-      // support region: segment between feet with some radius
-      const segLen = feetSep.len();
-      let outside;
-      {
-        const t = segLen > 1e-3 ? clamp(new V3().subVectors(cp, footL).dot(feetSep) / (segLen * segLen), 0, 1) : 0.5;
-        const closest = new V3().copy(footL).addScaled(feetSep, t); closest.y = 0;
-        outside = Math.hypot(cp.x - closest.x, cp.z - closest.z);
+    if (g.swing || g.cooldown > 0 || this.fallen) return;
+
+    // decide whether to step
+    let want = null;
+    const reachR = this._footReach('R'), reachL = this._footReach('L');
+    const other = g.lastSwing === 'R' ? 'L' : 'R';
+    if (walking) {
+      want = other;
+      // starting to walk: lead with the foot that is behind (or on the side we're going to)
+      if (!g.walking) {
+        const along = (p) => p.x * vd.x + p.z * vd.z;
+        const lat = vd.dot(R) / speed;
+        want = Math.abs(lat) > 0.6 ? (lat > 0 ? 'R' : 'L') : (along(footR) < along(footL) ? 'R' : 'L');
       }
-      const reachR = this._footReach('R'), reachL = this._footReach('L');
-      if (Math.max(reachR, reachL) > 0.3) {
-        want = reachR > reachL ? 'R' : 'L';
-      } else if (vdLen > 0.12) {
-        // walking: step the foot that is farthest from where it should go (alternating when equal)
-        const tR = this._stepTarget('R', cp, vd, F, R, new V3()), tL = this._stepTarget('L', cp, vd, F, R, new V3());
-        const dR = Math.hypot(footR.x - tR.x, footR.z - tR.z), dL = Math.hypot(footL.x - tL.x, footL.z - tL.z);
-        const bias = 0.05;
-        want = dR + (g.lastSwing === 'R' ? -bias : bias) > dL ? 'R' : 'L';
-        if (Math.max(dR, dL) < 0.06) want = null;
-      } else if (outside > 0.075) {
-        if (Math.abs(errR) > Math.abs(errF) * 0.8) want = errR > 0 ? 'R' : 'L';
-        else {
-          // forward/back: move the foot that is farther from the capture point
-          want = new V3().subVectors(footR, cp).lenSq() > new V3().subVectors(footL, cp).lenSq() ? 'R' : 'L';
-        }
-      } else {
-        // tidy up stance: wrong width, crossed feet, or feet not facing forward
-        const yawR = this._footYawErr('R'), yawL = this._footYawErr('L');
-        if (sepR < 0.12 || sepR > 0.55 || Math.abs(sepF) > 0.55) want = Math.abs(errR) > 0.02 ? (errR > 0 ? 'R' : 'L') : (g.lastSwing === 'R' ? 'L' : 'R');
-        else if (Math.abs(yawR) > 0.6) want = 'R';
-        else if (Math.abs(yawL) > 0.6) want = 'L';
-        else {
-          // idle stance offsets: right foot slightly forward (fencing stance)
-          const idealR = this._idealFoot('R', F, R), idealL = this._idealFoot('L', F, R);
-          const dR = Math.hypot(footR.x - idealR.x, footR.z - idealR.z), dL = Math.hypot(footL.x - idealL.x, footL.z - idealL.z);
-          if (Math.max(dR, dL) > 0.24 && this.comVel.len() < 0.4) want = dR > dL ? 'R' : 'L';
-        }
-      }
-      if (want === 'R' && !canStepR) want = canStepL ? 'L' : null;
-      if (want === 'L' && !canStepL) want = canStepR ? 'R' : null;
-      // can only lift a foot if the other one is on the ground
-      if (want) {
-        const other = want === 'R' ? 'L' : 'R';
-        if (!(P['foot' + other].groundTime > 0.07) && !P['shin' + other].grounded) want = null;
-      }
-      if (want) {
-        g.swing = want; g.phase = 0;
-        g.start.copy(P['foot' + want].pos); g.start.y = 0;
-        g.dur = vdLen > 0.12 ? FC.STEP_TIME : FC.STEP_TIME * 0.9;
-        this._stepTarget(want, cp, vd, F, R, g.target);
-      }
+    } else if (outside > 0.085 || Math.max(reachR, reachL) > 0.34) {
+      want = this._rescueFoot(vd, F, R, cp);
+    } else if (this.comVel.len() < 0.35) {
+      // settle back into a comfortable stance
+      const a = this._idealFoot('R', F, R), b = this._idealFoot('L', F, R);
+      const dR = Math.hypot(footR.x - a.x, footR.z - a.z) + 0.25 * Math.max(0, Math.abs(this._footYawErr('R')) - 0.3);
+      const dL = Math.hypot(footL.x - b.x, footL.z - b.z) + 0.25 * Math.max(0, Math.abs(this._footYawErr('L')) - 0.3);
+      if (Math.max(dR, dL) > 0.13) want = dR > dL ? 'R' : 'L';
     }
+    if (walking && g.walking && outside > 0.42) want = this._rescueFoot(vd, F, R, cp); // stumbling
+    g.walking = walking;
+    if (want && !canStep[want]) want = want === 'R' ? 'L' : 'R';
+    if (!want || !canStep[want]) return;
+    // can only lift a foot if the other one is on the ground
+    const st = want === 'R' ? 'L' : 'R';
+    if (!(P['foot' + st].groundTime > 0.03) && !P['shin' + st].grounded) return;
+    g.swing = want; g.phase = 0;
+    g.start.copy(P['foot' + want].pos);
+    g.dur = walking ? lerp(FC.STEP_TIME * 1.2, FC.STEP_TIME, Math.min(1, speed / FC.WALK_SPEED)) : FC.STEP_TIME * (outside > 0.12 ? 0.72 : 0.95);
+    this._stepTarget(want, vd, F, R, g.target);
+  }
+
+  // Which foot can best be put under a falling body?
+  _rescueFoot(vd, F, R, cp) {
+    const g = this.gait, to = new V3(), score = {};
+    g.phase = 0; g.dur = CONFIG.FIGHTER.STEP_TIME * 0.8;
+    for (const sd of ['R', 'L']) {
+      const st = this.parts['foot' + (sd === 'R' ? 'L' : 'R')].pos;
+      this._stepTarget(sd, vd, F, R, to);
+      score[sd] = Math.hypot(to.x - cp.x, to.z - cp.z) + 0.8 * Math.hypot(st.x - cp.x, st.z - cp.z);
+    }
+    return score.R < score.L ? 'R' : 'L';
+  }
+
+  // One good leg left: he can only get around by hopping on it.
+  _hopUpdate(dt, side, cp, vd, F, R) {
+    const g = this.gait, foot = this.parts['foot' + side];
+    if (g.swing && g.swing !== side) g.swing = null;
+    if (this.fallen) { g.swing = null; g.hop = 0; return; }
+    const aim = () => {
+      const v = this.comVel, left = Math.max(0, 1 - g.phase) * g.dur;
+      g.target.set(this.com.x + v.x * left + (v.x - vd.x) * 0.3, 0, this.com.z + v.z * left + (v.z - vd.z) * 0.3);
+    };
+    if (g.hop > 0) { // crouched push-off
+      g.hop -= dt;
+      if (g.hop <= 0) { g.hop = 0; g.swing = side; g.phase = 0; g.dur = 0.26; g.start.copy(foot.pos); aim(); }
+    } else if (g.swing) {
+      g.phase += dt / g.dur;
+      if (g.phase < 0.8) aim();
+      if ((g.phase > 0.6 && foot.grounded) || g.phase > 1.8) { g.swing = null; g.cooldown = 0.12; g.stepCount++; }
+    } else if (g.cooldown <= 0 && foot.groundTime > 0.05 && (vd.lenSq() > 0.02 || Math.hypot(cp.x - foot.pos.x, cp.z - foot.pos.z) > 0.09)) g.hop = 0.13;
   }
 
   // horizontal distance from a foot's ankle to its hip
@@ -652,7 +726,7 @@ export class Fighter {
 
   _footYawErr(side) {
     const f = _a.set(0, 0, 1).applyQuat(this.parts['foot' + side].q);
-    return wrapAngle(Math.atan2(f.x, f.z) - this.facing);
+    return wrapAngle(Math.atan2(f.x, f.z) - this.bodyYaw);
   }
 
   _idealFoot(side, F, R) {
@@ -660,25 +734,24 @@ export class Fighter {
     return new V3(this.com.x, 0, this.com.z).addScaled(R, s * 0.14).addScaled(F, s * 0.07 + 0.02);
   }
 
-  _stepTarget(side, cp, vd, F, R, out) {
-    const s = side === 'R' ? 1 : -1;
-    const other = side === 'R' ? 'L' : 'R';
-    const stance = this.parts['foot' + other].pos;
-    out.copy(cp).addScaled(R, s * 0.13).addScaled(F, s * 0.06);
-    out.addScaled(vd, this.gait.dur * 0.55);
-    out.y = 0;
-    // no crossing (and not too wide): keep the swing foot on its own side of the stance foot
+  // Where to put the swinging foot (Raibert's rule): under where the hip will be when the
+  // foot lands, half a stride ahead, plus a correction for going faster or slower than wanted.
+  _stepTarget(side, vd, F, R, out) {
+    const s = side === 'R' ? 1 : -1, g = this.gait, FC = CONFIG.FIGHTER;
+    const stance = this.parts['foot' + (side === 'R' ? 'L' : 'R')].pos;
+    const v = this.comVel, left = Math.max(0, 1 - g.phase) * g.dur;
+    const walking = vd.lenSq() > 0.0144;
+    const ahead = walking ? g.dur * FC.STEP_AHEAD : 0, fb = walking ? FC.STEP_FEEDBACK : 0.3;
+    out.set(this.com.x + v.x * left + vd.x * ahead + (v.x - vd.x) * fb, 0, this.com.z + v.z * left + vd.z * ahead + (v.z - vd.z) * fb);
+    out.addScaled(R, s * (walking ? 0.10 : 0.13)).addScaled(F, (walking ? 0.03 : 0.02 + s * 0.06));
+    // no crossing, not too wide, not too far
     const rel = _a.subVectors(out, stance); rel.y = 0;
     const lat = rel.dot(R) * s;
-    if (lat < 0.17) out.addScaled(R, s * (0.17 - lat));
-    else if (lat > 0.42) out.addScaled(R, -s * (lat - 0.42));
-    // limit step length
+    if (lat < 0.13) out.addScaled(R, s * (0.13 - lat)); else if (lat > 0.58) out.addScaled(R, -s * (lat - 0.58));
     rel.subVectors(out, stance); rel.y = 0;
-    const L = rel.len();
-    if (L > 0.62) out.copy(stance).addScaled(rel, 0.62 / L);
+    const L = rel.len(); if (L > 0.72) out.copy(stance).addScaled(rel, 0.72 / L);
     out.y = 0;
-    // keep inside the arena wall
-    const rr = Math.hypot(out.x, out.z), lim = this.world.arenaRadius - 0.25;
+    const rr = Math.hypot(out.x, out.z), lim = this.world.arenaRadius - 0.15;
     if (rr > lim) { out.x *= lim / rr; out.z *= lim / rr; }
     return out;
   }
@@ -687,175 +760,137 @@ export class Fighter {
     const P = this.parts, J = this.joints, FC = CONFIG.FIGHTER, g = this.gait;
     const torso = P.torso;
     const F = this.heading(new V3()), R = new V3(-F.z, 0, F.x);
-    const fallenScale = this.fallen ? (0.25 + 0.75 * this.gettingUp) : 1;
-    // desired torso orientation: upright, facing, leaning into acceleration
-    const vd = this.desiredVel || new V3();
+    const soft = 0.05 + 0.95 * this.brace; // limp while falling or lying down
+    // desired torso orientation: upright, facing, leaning into acceleration and thrusts
+    const vd = this.moveVel;
     const velErr = new V3().subVectors(vd, this.comVel); velErr.y = 0;
-    const leanF = clamp(velErr.dot(F) * 0.05, -0.06, 0.08), leanR = clamp(velErr.dot(R) * 0.03, -0.05, 0.05);
-    const torsoTarget = new Quat().setFromYaw(this.facing);
+    const leanF = clamp(velErr.dot(F) * 0.07, -0.08, 0.12) + 0.03 + 0.2 * this.reachOut, leanR = clamp(velErr.dot(R) * 0.05, -0.08, 0.08);
+    // shoulders wind up and follow through with the blade
+    const twist = clamp(-this.aim.x * 0.34, -0.34, 0.34) * (this.swordHeld ? 1 : 0);
+    const torsoTarget = new Quat().setFromYaw(this.bodyYaw + twist);
     torsoTarget.premultiply(_q.setFromAxisAngle(R.x, R.y, R.z, -leanF)); // pitch forward about the right axis
     torsoTarget.premultiply(_q.setFromAxisAngle(F.x, F.y, F.z, leanR));
     this.torsoTarget = torsoTarget;
 
-    // which legs stand on the floor
-    const stanceSides = [], airSides = [];
-    for (const side of ['R', 'L']) {
-      if (legOK[side] <= 0 || g.swing === side) continue;
-      if (P['foot' + side].planted) stanceSides.push(side); else airSides.push(side);
-    }
-    // desired pelvis (point between the hips)
-    const pelvis = torso.localToWorld(_a.set(0, GEO.hipY - GEO.torsoY, 0), new V3());
-    const sup = new V3();
-    for (const sd of stanceSides) sup.add(P['foot' + sd].pos);
-    if (stanceSides.length) sup.scale(1 / stanceSides.length); else sup.copy(this.com);
-    sup.y = 0;
-    const comXZ = new V3(this.com.x, 0, this.com.z);
-    const pelvisOffset = new V3(pelvis.x - comXZ.x, 0, pelvis.z - comXZ.z);
-    const walking = vd.lenSq() > 0.02;
-    const pd = new V3();
-    if (walking) {
-      const push = new V3().copy(velErr).scale(0.07);
-      const pl = push.len(); if (pl > 0.12) push.scale(0.12 / pl);
-      pd.copy(pelvis).add(push);
-    } else {
-      // move the centre of mass over the support centre (ankle strategy)
-      pd.copy(sup).add(pelvisOffset);
-      if (g.swing) pd.lerp(pelvis, 0.4);
-      pd.addScaled(this.comVel, -0.1);
-    }
-    pd.y = FC.STAND_HEIGHT - (walking ? 0.02 : 0);
-    // keep within reach of the stance feet
-    for (const sd of stanceSides) {
-      const ank = P['shin' + sd].localToWorld(_b.set(0, -GEO.shinLen / 2, 0), new V3());
-      const hip = new V3().copy(pd).addScaled(R, (sd === 'R' ? 1 : -1) * GEO.hipX);
-      const dx = hip.x - ank.x, dz = hip.z - ank.z, horiz = Math.hypot(dx, dz);
-      if (horiz > 0.36) { pd.x -= dx * (1 - 0.36 / horiz); pd.z -= dz * (1 - 0.36 / horiz); }
-    }
-
-    const pole = new V3().copy(F);
-    const nStance = Math.max(1, stanceSides.length);
+    const tuck = this.fallen && this.gettingUp < 0.5; // getting up: first pull the feet in under the body
+    const stance = tuck ? [] : ['R', 'L'].filter((sd) => legOK[sd] > 0 && g.swing !== sd && P['foot' + sd].planted);
+    this.stance = stance;
+    const nStance = Math.max(1, stance.length);
     const d1 = new V3(), d2 = new V3(), qT = new Quat(), qS = new Quat();
-
     for (const side of ['R', 'L']) {
       const s = side === 'R' ? 1 : -1;
       const hipJ = J['hip' + side], kneeJ = J['knee' + side], ankJ = J['ankle' + side];
-      const strength = legOK[side];
+      const k = legOK[side] * soft;
       const shin = P['shin' + side], foot = P['foot' + side];
       hipJ.groundChild = kneeJ.groundChild = ankJ.groundChild = false;
-      if (strength <= 0 || this.detached['thigh' + side]) {
+      if (legOK[side] <= 0 || this.detached['thigh' + side]) { // dead leg: dangles
         hipJ.driveTarget.identity(); kneeJ.driveTarget.identity(); ankJ.driveTarget.identity();
         setDrive(hipJ, DRIVE_REL, this.detached['thigh' + side] ? 0 : 6, 4, 20);
         setDrive(kneeJ, DRIVE_REL, 3, 3, 10);
         setDrive(ankJ, DRIVE_REL, 2, 2, 5);
         continue;
       }
-      if (stanceSides.includes(side)) {
-        // ---- stance: the leg is a grounded chain foot -> shin -> thigh -> torso
+      const hipPos = torso.localToWorld(_b.set(-s * GEO.hipX, GEO.hipY - GEO.torsoY, 0), new V3());
+      if (stance.includes(side)) {
+        // ---- standing leg: only shapes itself between hip and foot. The weight is carried
+        // by _legPush, and the hip muscle holds the torso up against this leg.
         const ank = shin.localToWorld(_b.set(0, -GEO.shinLen / 2, 0), new V3());
-        ank.y = GEO.ankleY; // a stance foot belongs on the floor: reach for it
-        const hipD = new V3().copy(pd).addScaled(R, s * GEO.hipX);
-        ik2(hipD, ank, GEO.thighLen, GEO.shinLen, pole, d1, d2);
+        ank.y = GEO.ankleY;
+        ik2(hipPos, ank, GEO.thighLen, GEO.shinLen, F, d1, d2);
         limbOrient(d1, d2, -1, F, qT, qS);
         hipJ.driveTarget.copy(torsoTarget);
         hipJ.groundChild = true;
-        setDrive(hipJ, DRIVE_PARENT_WORLD, (1500 * strength * fallenScale) / nStance, 30, (560 * strength) / nStance + 40);
+        setDrive(hipJ, DRIVE_PARENT_WORLD, (FC.HIP_STIFF * k) / nStance, FC.HIP_DAMP, (FC.HIP_TORQUE * k) / nStance);
         kneeJ.driveTarget.copy(qT).conjugate().multiply(qS);
-        setDrive(kneeJ, DRIVE_REL, 1000 * strength * fallenScale, 45, 400 * strength);
+        setDrive(kneeJ, DRIVE_REL, 260 * k, 20, 130 * k);
         ankJ.driveTarget.copy(qS);
         ankJ.groundChild = true;
-        setDrive(ankJ, DRIVE_PARENT_WORLD, 520 * strength * fallenScale, 25, 85 * strength);
+        setDrive(ankJ, DRIVE_PARENT_WORLD, 140 * k, 14, 50 * k);
       } else {
-        // ---- swing (or reaching down for the floor)
-        const hipPos = torso.localToWorld(_b.set(-s * GEO.hipX, GEO.hipY - GEO.torsoY, 0), new V3());
+        // ---- swinging leg (or reaching down for the floor)
         const fp = new V3();
         if (g.swing === side) {
           const t = g.phase;
-          const st = smoothstep(Math.min(1, t * 1.1));
-          fp.copy(g.start).lerp(g.target, st);
-          fp.y = t < 1 ? 0.10 * Math.sin(Math.PI * t) + 0.012 : -0.05 * Math.min(1, (t - 1) * 2);
+          fp.copy(g.start).lerp(g.target, smoothstep(Math.min(1, t * 1.12)));
+          if (legOK.R <= 0.3 || legOK.L <= 0.3) fp.y = GEO.foot.h / 2 + (t < 0.35 ? 0.03 : -0.08); // hopping: reach for the floor
+          else fp.y = GEO.foot.h / 2 + (t < 1 ? FC.STEP_LIFT * Math.sin(Math.PI * Math.min(1, t)) : -0.12 * Math.min(1, t - 1) * 2);
         } else {
-          fp.copy(foot.pos); fp.y = -0.04;
+          fp.set(this.com.x, tuck ? 0.05 : 0, this.com.z).addScaled(R, s * 0.12);
         }
-        const ankT = new V3().copy(fp).addScaled(UP, GEO.ankleY).addScaled(F, -GEO.foot.fwd);
-        ik2(hipPos, ankT, GEO.thighLen, GEO.shinLen, pole, d1, d2);
+        const ankT = new V3().copy(fp).addScaled(UP, GEO.ankleY - GEO.foot.h / 2).addScaled(F, -GEO.foot.fwd);
+        ik2(hipPos, ankT, GEO.thighLen, GEO.shinLen, F, d1, d2);
         limbOrient(d1, d2, -1, F, qT, qS);
         hipJ.driveTarget.copy(qT);
-        setDrive(hipJ, DRIVE_CHILD_WORLD, 420 * strength * fallenScale, 40, 220 * strength);
+        setDrive(hipJ, DRIVE_CHILD_WORLD, 420 * k, 34, 200 * k);
         kneeJ.driveTarget.copy(qT).conjugate().multiply(qS);
-        setDrive(kneeJ, DRIVE_REL, 380 * strength * fallenScale, 34, 160 * strength);
-        ankJ.driveTarget.copy(_q.setFromYaw(this.facing));
-        setDrive(ankJ, DRIVE_CHILD_WORLD, 70 * strength, 16, 40);
+        setDrive(kneeJ, DRIVE_REL, 340 * k, 30, 150 * k);
+        ankJ.driveTarget.copy(_q.setFromYaw(this.bodyYaw));
+        setDrive(ankJ, DRIVE_CHILD_WORLD, 60 * k, 16, 35);
+        void foot;
       }
     }
   }
 
-  // Virtual leg force: the standing leg(s) push the body toward where it should be
-  // (over the feet when idle, along the stick when walking). Applied as an equal and
-  // opposite pair between torso and the planted feet, so the floor's friction is what
-  // really moves the fighter — a foot in the air or a slipping foot can't push.
+  // The push of the standing legs, always as an equal and opposite pair between the torso
+  // and the feet on the floor, so the floor's grip is what really holds and moves him.
+  //
+  // This is where balance comes from, and it obeys the same rule as a real body: a leg can
+  // only push along a line that starts under the feet. The wanted sideways push is turned
+  // into a pressure point on the floor, and that point is clamped to the footprint plus a
+  // little (BALANCE_HELP). Once the body hangs too far outside his feet no push can save
+  // him: he has to get a foot under it in time, or he goes down.
   _legPush(dt, legOK) {
-    const P = this.parts, FC = CONFIG.FIGHTER, g = this.gait;
-    const stance = [];
-    let settle = 0;
-    for (const side of ['R', 'L']) if (g.swing !== side && legOK[side] > 0.3 && P['foot' + side].planted) {
-      stance.push(side); settle = Math.max(settle, smoothstep((P['foot' + side].groundTime || 0) / 0.1));
-    }
-    this.pushForce = this.pushForce || new V3();
-    this.pushForce.set(0, 0, 0);
-    if (!stance.length || (this.fallen && this.gettingUp < 0.5)) return;
-    const m = this.attachedMass, str = Math.min(1, stance.reduce((a, sd) => a + legOK[sd], 0) / stance.length);
-    const vd = this.desiredVel || new V3();
-    const walking = vd.lenSq() > 0.02;
-    const F = new V3();
-    if (walking) {
-      F.set(vd.x - this.comVel.x, 0, vd.z - this.comVel.z).scale(m * 7);
-      // don't outrun the feet: fade the push (and brake) when a planted foot trails too far
-      let worst = 0;
-      for (const sd of stance) worst = Math.max(worst, this._footReach(sd));
-      const k = smoothstep((worst - 0.32) / 0.14);
-      if (k > 0) F.scale(1 - k * 0.85);
-    } else {
-      const sup = new V3();
-      for (const sd of stance) sup.add(P['foot' + sd].pos);
-      sup.scale(1 / stance.length);
-      const H = this.heading(new V3());
-      sup.addScaled(H, -0.015);
-      F.set((sup.x - this.com.x) * 22 - this.comVel.x * 7, 0, (sup.z - this.com.z) * 22 - this.comVel.z * 7).scale(m);
-    }
-    // leash: a leg can't push the hips further away than it can reach. Only the foot that
-    // is furthest along the push matters (the rear foot of a walking stride is about to lift).
-    let lead = stance[0];
-    if (stance.length > 1) {
-      const pa = P['foot' + stance[0]].pos, pb = P['foot' + stance[1]].pos;
-      lead = (pa.x - pb.x) * F.x + (pa.z - pb.z) * F.z >= 0 ? stance[0] : stance[1];
-    }
-    for (const sd of [lead]) {
+    const P = this.parts, FC = CONFIG.FIGHTER, torso = P.torso, G = 9.81;
+    this.pushForce = this.pushForce || new V3(); this.pushForce.set(0, 0, 0);
+    if (this.brace < 0.05 || (this.fallen && this.gettingUp < 0.5)) return;
+    const m = this.attachedMass;
+    const hipMid = torso.localToWorld(_b.set(0, GEO.hipY - GEO.torsoY, 0), new V3());
+    const legs = [];
+    let H = 0, power = 0;
+    for (const sd of this.stance) {
+      const foot = P['foot' + sd];
+      if (legOK[sd] <= 0.3) continue;
+      const hip = torso.localToWorld(_b.set((sd === 'R' ? -1 : 1) * GEO.hipX, GEO.hipY - GEO.torsoY, 0), new V3());
       const ank = P['shin' + sd].localToWorld(_b.set(0, -GEO.shinLen / 2, 0), new V3());
-      const hip = P.torso.localToWorld(_b.set((sd === 'R' ? -1 : 1) * GEO.hipX, GEO.hipY - GEO.torsoY, 0), new V3());
-      const dx = hip.x - ank.x, dz = hip.z - ank.z, dl = Math.hypot(dx, dz);
-      if (dl > 0.22) {
-        const ux = dx / dl, uz = dz / dl;
-        const along = F.x * ux + F.z * uz;
-        if (along > 0) {
-          const k = smoothstep((dl - 0.22) / 0.14);
-          F.x -= ux * along * k; F.z -= uz * along * k;
-        }
-      }
+      const horiz = Math.hypot(hip.x - ank.x, hip.z - ank.z), L = hip.distTo(ank);
+      const can = legOK[sd] * (1 - smoothstep((L - 0.835) / 0.03)) * (0.5 + 0.5 * smoothstep(foot.groundTime / 0.06)); // a straight leg can't push
+      if (can <= 0.01) continue;
+      legs.push({ foot, can });
+      H = Math.max(H, GEO.ankleY + Math.sqrt(Math.max(0.09, 0.825 * 0.825 - horiz * horiz)));
+      power = Math.max(power, can);
     }
-    // height support: help the knees hold the hips at standing height (legs only push)
-    const pelvisY = P.torso.pos.y + (GEO.hipY - GEO.torsoY);
-    const hErr = FC.STAND_HEIGHT - pelvisY;
-    F.y = clamp(m * (hErr * 22 - P.torso.vel.y * 11), 0, 0.55 * m * 9.81) * str;
-    // friction cone: sideways push limited by the weight actually on the feet
-    const n = this.world.substeps, sdt = dt;
-    let load = 0;
-    for (const sd of stance) load += P['foot' + sd].groundNormalForce * n / (sdt * sdt);
-    load = Math.max(load, 0) + F.y;
-    const maxF = Math.min(0.8 * load, 420) * str * (0.25 + 0.75 * settle);
-    const fh = Math.hypot(F.x, F.z); if (fh > maxF) { F.x *= maxF / fh; F.z *= maxF / fh; }
-    P.torso.force.add(F);
-    for (const sd of stance) P['foot' + sd].force.addScaled(F, -1 / stance.length);
-    this.pushForce.copy(F);
+    if (!legs.length) return;
+    H = Math.min(H, FC.STAND_HEIGHT);
+    if (this.fallen) { H = Math.min(H, hipMid.y + 0.16); power *= this.gettingUp; }
+    let Fy = m * (0.84 * G + 150 * (H - hipMid.y) - 20 * torso.vel.y);
+    if (this.gait.hop > 0) Fy = m * G * 1.75;
+    Fy = clamp(Fy, 0, 1.9 * m * G) * power * (this.fallen ? 1 : 0.35 + 0.65 * this.brace);
+    if (Fy < 1) return;
+
+    // ---- support line between the feet that carry weight
+    const a = legs[0].foot.pos, b = legs.length > 1 ? legs[1].foot.pos : a;
+    const vd = this.moveVel, walking = vd.lenSq() > 0.0144, v = this.comVel;
+    let ax, az; // wanted acceleration
+    if (walking) { ax = (vd.x - v.x) * FC.WALK_GRIP; az = (vd.z - v.z) * FC.WALK_GRIP; }
+    else {
+      const F = this.heading(_c);
+      ax = ((a.x + b.x) / 2 - 0.015 * F.x - this.com.x) * 24 - v.x * 8; az = ((a.z + b.z) / 2 - 0.015 * F.z - this.com.z) * 24 - v.z * 8;
+    }
+    const h = Math.max(0.5, this.com.y), kk = h / G;
+    let px = this.com.x - ax * kk, pz = this.com.z - az * kk; // where the floor pressure would have to be
+    const sx = b.x - a.x, sz = b.z - a.z, s2 = sx * sx + sz * sz;
+    const t = s2 > 1e-6 ? clamp(((px - a.x) * sx + (pz - a.z) * sz) / s2, 0, 1) : 0;
+    const qx = a.x + sx * t, qz = a.z + sz * t;
+    const ox = px - qx, oz = pz - qz, o = Math.hypot(ox, oz), lim = FC.FOOT_SUPPORT + FC.BALANCE_HELP;
+    if (o > lim) { px = qx + (ox * lim) / o; pz = qz + (oz * lim) / o; }
+    let Fx = Fy * (this.com.x - px) / h, Fz = Fy * (this.com.z - pz) / h;
+    const fh = Math.hypot(Fx, Fz), maxF = 0.9 * Fy; if (fh > maxF) { Fx *= maxF / fh; Fz *= maxF / fh; }
+    torso.force.x += Fx; torso.force.y += Fy; torso.force.z += Fz;
+    legs.forEach((l, i) => { // each foot takes the share of the weight that is above it
+      const w = legs.length === 1 ? 1 : i ? t : 1 - t;
+      l.foot.force.x -= Fx * w; l.foot.force.y -= Fy * w; l.foot.force.z -= Fz * w;
+    });
+    this.pushForce.set(Fx, Fy, Fz);
   }
 
   // weak "core" torque toward upright that fades out when badly tilted (so falls happen),
@@ -865,7 +900,7 @@ export class Fighter {
     const anyFoot = P.footR.grounded || P.footL.grounded || P.shinR.grounded || P.shinL.grounded;
     let k = 0;
     if (this.fallen) k = this.gettingUp;
-    else if (anyFoot) k = 1 - smoothstep((tilt - 0.35) / (FC.FALL_TILT - 0.35));
+    else if (anyFoot) k = this.brace * (1 - smoothstep((tilt - 0.35) / (FC.FALL_TILT - 0.35)));
     const legs = Math.max(this._legStrength('R'), this._legStrength('L'));
     k *= Math.max(0.15, legs);
     if (k <= 0.001) return;
@@ -879,23 +914,24 @@ export class Fighter {
     if (m > maxT * k) { tx *= (maxT * k) / m; tz *= (maxT * k) / m; }
     torso.torque.x += tx; torso.torque.z += tz;
     if (this.fallen && this.gettingUp > 0) {
-      // lift toward standing height
-      const lift = clamp((1.22 - torso.pos.y) * 2500 - torso.vel.y * 300, 0, this.attachedMass * 9.81 * 1.3) * this.gettingUp;
+      // a hand's help off the floor: enough to get the hips over the feet, the legs do the rest
+      const help = smoothstep(this.gettingUp / 0.5) * (this.gettingUp < 0.5 ? 0.8 : 0.45);
+      const top = this.gettingUp < 0.5 ? 0.72 : 1.2;
+      const lift = clamp((top - torso.pos.y) * 2500 - torso.vel.y * 400, 0, this.attachedMass * 9.81 * help);
       torso.force.y += lift;
     }
   }
 
   _armsControl(dt) {
     const P = this.parts, J = this.joints;
-    // smooth the stick a little (finger noise) but keep flicks fast
-    const ss = this.stickSmooth, k = Math.min(1, dt * 30);
-    ss.x += (this.input.sx - ss.x) * k; ss.y += (this.input.sy - ss.y) * k;
-    this._computeSwordTarget(ss.x, ss.y, false, dt);
+    this._moveAim(dt);
+    this._computeSwordTarget(this.aim.x, this.aim.y, false, dt);
     // sword drive strength from the arms holding it
     let armStr = 0;
     for (const side of ['R', 'L']) armStr += this._armWorks(side) ? 0.5 : 0;
     if (!this.swordHeld) armStr = 0;
-    if (this.fallen) armStr *= 0.5;
+    armStr *= 0.12 + 0.88 * this.brace;
+    armStr *= this.bind; // blade stuck in someone
     this.swordDrive.strength = armStr;
     const torso = P.torso;
     this.swordDrive.localPos.copy(this.swTargetPos).sub(torso.pos).applyQuatInv(torso.q);
@@ -906,8 +942,9 @@ export class Fighter {
       const works = this._armWorks(side) && this.swordHeld;
       const ik = this._armIK(side, false);
       if (works) {
-        sh.driveTarget.copy(ik.q1); setDrive(sh, DRIVE_CHILD_WORLD, 170, 24, 150);
-        el.driveTarget.copy(ik.q1).conjugate().multiply(ik.q2); setDrive(el, DRIVE_REL, 95, 18, 90);
+        const a = 0.1 + 0.9 * this.brace;
+        sh.driveTarget.copy(ik.q1); setDrive(sh, DRIVE_CHILD_WORLD, 170 * a, 24 * a, 150 * a);
+        el.driveTarget.copy(ik.q1).conjugate().multiply(ik.q2); setDrive(el, DRIVE_REL, 95 * a, 18 * a, 90 * a);
         wr.driveTarget.copy(this.swTargetQ); setDrive(wr, DRIVE_CHILD_WORLD, 4, 4, 6);
       } else {
         // free (no sword or disabled): hang loosely / guard pose if healthy
@@ -993,7 +1030,7 @@ export class Fighter {
     this.alive = true; this.hp = CONFIG.FIGHTER.HP; this.wounds = []; this.bleedRate = 0;
     for (const n of LIMB_NAMES) { this.limbHp[n] = CONFIG.FIGHTER.LIMB_HP; this.disabled[n] = false; this.detached[n] = false; }
     this.swordHeld = true; this.gripActive = { R: true, L: true };
-    this.fallen = false; this.fallenTime = 0; this.gettingUp = 0;
+    this.fallen = false; this.fallenTime = 0; this.gettingUp = 0; this.bind = 1;
     this.input.mx = this.input.mz = 0; this.input.sx = SWORD_GUARD.x; this.input.sy = SWORD_GUARD.y;
     this._initControl();
     this._build();
@@ -1009,8 +1046,11 @@ export class Fighter {
 //  * own body: left leg parts vs right leg parts only
 // ---------------------------------------------------------------------
 const LEG_RE = /^(thigh|shin|foot)/;
+const loose = (b) => { const f = b.owner; return !!f && (b === f.sword ? !f.swordHeld : f.detached[b.limb]); };
 export function fighterPairFilter(a, b) {
   const f = a.owner;
+  // walking legs brush past severed limbs and dropped swords instead of tripping over them
+  if (loose(a) !== loose(b)) { const o = loose(a) ? b : a; if (o.owner && o.limb && LEG_RE.test(o.limb) && !o.owner.fallen) return false; }
   if (!f || f !== b.owner) return true;
   const sa = a === f.sword, sb = b === f.sword;
   if (sa || sb) {
@@ -1026,6 +1066,6 @@ export function fighterPairFilter(a, b) {
     if (da && db && (LIMB_INFO[na].parent === nb || LIMB_INFO[nb].parent === na)) return false;
     return true;
   }
-  if (LEG_RE.test(na) && LEG_RE.test(nb) && na.slice(-1) !== nb.slice(-1)) return true;
-  return false;
+  // his own legs only bump into each other when he is down (walking, they would trip him)
+  return (f.fallen || !f.alive) && LEG_RE.test(na) && LEG_RE.test(nb) && na.slice(-1) !== nb.slice(-1);
 }

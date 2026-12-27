@@ -2,7 +2,7 @@
 //  CONFIG.JS — every tunable number of Ragdoll Duelists in one place.
 // =====================================================================
 export const CONFIG = {
-  VERSION: '1.0.0',
+  VERSION: '2.0.0',
 
   PHYSICS: {
     STEP: 1 / 60,          // fixed simulation step (seconds)
@@ -17,40 +17,66 @@ export const CONFIG = {
     ROUND_START_DELAY: 2.2, // "ROUND n" … "FIGHT!"
     ROUND_END_DELAY: 3.5,   // time to look at the result before the next round
     MAX_POST_DEATH_WAIT: 12, // longest wait for the survivor to bleed out / stop bleeding
+    DISARMED_WAIT: 5,        // both without a sword for this long: the healthier one wins the round
     START_DISTANCE: 2.6,
   },
 
   FIGHTER: {
     HP: 100,
     LIMB_HP: 100,
-    WALK_SPEED: 1.35,       // m/s desired speed at full stick
+    WALK_SPEED: 1.4,      // m/s at full stick, going forward
+    SIDE_SPEED: 0.85,       // ... fraction of that when circling
+    BACK_SPEED: 0.8,       // ... and when backing off
+    WALK_ACCEL: 3.0,       // m/s^2 — how quickly the wanted walking velocity changes
+    HIP_TURN: 0.65,         // how far the hips turn into sideways movement (0..1)
     STEP_TIME: 0.30,       // seconds per step while walking
+    STEP_AHEAD: 0.15,      // how much of a step the foot lands ahead (0.5 = coasting, less = pushes on)
+    STEP_FEEDBACK: 0.45,   // s — how much farther a foot reaches per m/s of unwanted speed
     STAND_HEIGHT: 0.90,    // hip joint height while standing (knees slightly bent)
-    TURN_RATE: 5.0,        // rad/s facing turn speed
-    UPRIGHT_ASSIST: 140,   // N m of "core strength" assist on the torso (fades when badly tilted)
+    TURN_RATE: 4.0,        // rad/s facing turn speed
+    STEP_LIFT: 0.06,       // m — how high the swinging foot is lifted
+    WALK_GRIP: 7,          // 1/s — how firmly the standing leg corrects the walking speed
+    FOOT_SUPPORT: 0.09,    // m — how far from the middle of a foot the ankle can shift the weight
+    BALANCE_HELP: 0.08,    // m — the only balance "cheat": a slightly bigger footprint than real
+    HIP_STIFF: 800,        // N m/rad and N m: hip muscles holding the torso up over the standing leg
+    HIP_DAMP: 45,
+    HIP_TORQUE: 260,
+    UPRIGHT_ASSIST: 90,    // N m of small balancing help on the torso (fades when badly tilted)
+    LOST_FROM: 0.62,       // m the falling body may be ahead of the feet before the muscles start to give up
+    LOST_AT: 0.92,         // ... and where they have given up: he goes down like a ragdoll
     FALL_TILT: 1.05,       // radians of torso tilt that count as fallen over
     GETUP_DELAY: 1.3,      // seconds on the ground before trying to get up
   },
 
   SWORD: {
     MASS: 1.4,
+    AIM_RATE: 15,          // 1/s — how eagerly the arms follow the thumb
+    AIM_ACCEL: 75,         // stick units/s^2 — how fast a swing builds up speed
+    AIM_SPEED: 5.4,        // stick units/s — top swing speed (2 units = edge to edge)
+    THRUST_RATE: 8,        // 1/s — how fast the arms shoot forward
     LIN_STIFF: 3000,       // N/m pull of the arms toward the sword target position
-    LIN_DAMP: 30,
-    ANG_STIFF: 260,        // N m/rad pull toward the target sword orientation
-    ANG_DAMP: 22,
-    MAX_FORCE: 260,
-    MAX_TORQUE: 42,
+    LIN_DAMP: 45,
+    ANG_STIFF: 240,        // N m/rad pull toward the target sword orientation
+    ANG_DAMP: 50,
+    MAX_FORCE: 280,
+    MAX_TORQUE: 60,
   },
 
   COMBAT: {
-    SLASH_SPEED: 2.3,      // m/s edge speed needed to start cutting into a limb
-    STAB_SPEED: 1.8,       // m/s tip speed along the blade needed to start a stab
-    CUT_DRAG: 26,          // 1/s — how strongly flesh slows a slicing blade
-    STAB_DRAG: 30,
-    CUT_MIN_SPEED: 0.35,   // a cut stalls below this speed (blade is released)
-    STALL_TIME: 0.16,
-    BREAK_FORCE: 1600,     // N of sideways force that rips the blade out of a cut
-    SEVER_DEPTH: 0.78,     // fraction of the limb thickness cut to chop it off
+    SLASH_SPEED: 2.4,      // m/s edge speed needed to bite into a limb (slower = just bumps)
+    STAB_SPEED: 1.6,       // m/s tip speed along the blade needed to start a stab
+    FLESH_DRAG: 3,         // 1/s — extra resistance that grows with blade speed
+    STUCK_SPEED: 0.3,      // m/s — slower than this and the blade has run out of force
+    STUCK_TIME: 0.06,      // s — ... for this long, then it starts sliding back out
+    OUT_SPEED: 0.8,        // m/s — how fast a slash slides back out of the wound
+    OUT_SPEED_STAB: 1.5,   // m/s — and a stab, back along its line
+    OUT_FORCE: 260,        // N available to slide it out
+    HOLD_FORCE: 2600,      // N with which the wound keeps the blade in its plane / on its line
+    HOLD_TORQUE: 150,      // N m ... and at its angle
+    STUCK_ARMS: 0.22,      // arm strength left while the blade is sliding out
+    REBITE_TIME: 0.35,     // s after sliding out before the same limb can be cut again
+    SEVER_DEPTH: 0.93,     // fraction of the limb thickness that has to be cut to chop it off
+    TORSO_FATAL: 0.55,     // a slash this deep into the torso is fatal
     BLEED_DECAY: 7.0,      // seconds time-constant for wounds to clot
     HEAD_STAB_KILL: 0.45,  // fraction of head radius a stab must reach to kill
   },
@@ -66,13 +92,11 @@ export const CONFIG = {
   },
 
   NET: {
-    PEER_PREFIX: 'ragdoll-duelists-v1-',
+    PEER_PREFIX: 'ragdoll-duelists-v2-',
     PUBLIC_SLOTS: 10,
-    SNAPSHOT_HZ: 30,
     INPUT_HZ: 30,
     CONNECT_TIMEOUT: 9000,
     HOST_TIMEOUT: 9000,
-    CLIENT_TIMEOUT: 9000,
     ICE_SERVERS: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },

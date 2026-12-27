@@ -50,7 +50,7 @@ export class Match {
     this.state = 'intro';
     this.timer = 0;
     this.roundResult = null;
-    this.firstDeathTime = -1;
+    this.disarmed = 0;
     this.events.push({ type: 'roundStart', round: this.round });
   }
 
@@ -83,11 +83,17 @@ export class Match {
     const a0 = F[0].alive, a1 = F[1].alive;
     if (this.state === 'fight') {
       if (!a0 || !a1) {
-        this.firstDeathTime = this.time;
         if (!a0 && !a1) return this._endRound(-1);
         this.state = 'bleedout'; this.timer = 0;
         this.survivor = a0 ? 0 : 1;
         this.events.push({ type: 'firstDeath', dead: a0 ? 1 : 0 });
+      } else if (!F[0].swordHeld && !F[1].swordHeld) {
+        // nobody can hold a sword any more: whoever has more life left after bleeding wins
+        this.disarmed += dt;
+        if (this.disarmed > M.DISARMED_WAIT) {
+          const h = F.map((f) => f.hp - f.bleedPending);
+          return this._endRound(Math.max(h[0], h[1]) <= 0 || Math.abs(h[0] - h[1]) < 1 ? -1 : h[0] > h[1] ? 0 : 1);
+        }
       }
     } else if (this.state === 'bleedout') {
       const s = F[this.survivor];

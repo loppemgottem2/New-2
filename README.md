@@ -4,7 +4,7 @@ A 3D physics sword-fighting game for **phones**. Two wobbly stickmen duel with s
 
 - 📱 **Mobile only**: two thumbs, landscape. Desktop browsers get a "made for phones" screen.
 - 🧍 **14-part physical stickmen**: head, torso, upper arm / forearm / ball hand ×2, thigh / shin / rounded foot ×2, plus the sword in both hands.
-- 🗡️ **Real cutting**: a fast edge cuts *into* a limb, and the deeper it goes the more damage it does. Go ~80 % through and the limb comes off. Thrusts **stab**: through a limb disables it, and the heart or head kills instantly.
+- 🗡️ **Real cutting**: the blade goes into a limb along one straight line. If it runs out of speed it slides back out the same way; if it gets all the way through, the limb comes off. Deeper cuts hurt and bleed more. Thrusts **stab** the same way: right through a limb disables it, and a deep stab to the heart or head kills.
 - 🩸 **Bleeding**: wounds and stumps bleed and slowly clot. The health bar shows how much health you are still going to lose (the striped light-red part).
 - 🏆 **Rounds**: first to 3. If your opponent dies, the round keeps going while you are still bleeding. Survive your own bleeding to score; if you both die, it's a draw.
 - 🤖 **Bots, level 1–10**: they play with the same two joysticks as you.
@@ -17,7 +17,7 @@ A 3D physics sword-fighting game for **phones**. Two wobbly stickmen duel with s
 
 1. Make this repository **public** (Settings → General → Danger Zone → Change visibility), or use a paid plan.
 2. Go to **Settings → Pages**.
-3. **Build and deployment**: Source = **Deploy from a branch**, Branch = the branch with this code (for example `main` after merging, or `claude/ragdoll-duelists-game-f503u0`), folder = **/ (root)** → **Save**.
+3. **Build and deployment**: Source = **Deploy from a branch**, Branch = the branch with this code (normally `main`), folder = **/ (root)** → **Save**.
 4. After about a minute the game is live at `https://<your-username>.github.io/<repo-name>/`.
    Open it on your phone and turn it sideways.
 
@@ -39,7 +39,7 @@ then open `http://localhost:8000/?desktop=1` (the `?desktop=1` switch allows mou
 | | |
 |---|---|
 | **Bottom-left stick** | Walk (fixed in place). Movement is relative to the camera. |
-| **Bottom-right stick** | Sword (fixed in place). Its knob rests at the upright guard near the top of the circle; drag it to aim the tip anywhere in the half-dome in front of you: up = high, down = low in front, left/right = out to the sides (never behind you). The centre of the stick points at your opponent and the arms reach out: that's how you **stab**. Swipe fast across to **slash**. Let go to return to guard. |
+| **Bottom-right stick** | Sword (fixed in place). Its knob rests at the upright guard near the top of the circle; drag it to aim the tip anywhere in the half-dome in front of you: up = high, down = low in front, left/right = out to the sides (never behind you). Rest your thumb in the centre and the arms thrust the point at your opponent: that's how you **stab**. Swipe fast across to **slash**. Let go to return to guard. |
 | **⚙** | Settings during a match (pauses bot fights). |
 | **✕** | In a match: tap once, then tap again to leave to the main menu. On the main menu: leaves the game. |
 | **Main menu** | Tap anywhere outside the buttons and your duelist on the pedestal swings in a random direction. |
@@ -62,12 +62,14 @@ There is no game server. The player who **creates** the match (or waits in a pub
 
 The game uses its own small rigid-body engine (`js/physics.js`, XPBD with 10 substeps per frame). Nothing is animated: every pose comes from joint motors ("muscles") pulling limbs toward targets.
 
-- **Walking** is a stepping controller. It watches where the body is falling to (the *capture point*) and swings a foot there by inverse kinematics. The standing leg pushes the body along through a force pair between the torso and the planted foot. That means the floor's friction is what moves you: a foot in the air or a slipping foot can't push.
-- **Balance** comes from the stance leg: the ankle holds the shin, the knee holds the height, and the hip turns the torso upright *against the leg that is on the floor*. There is also a weak "core strength" torque on the torso. It fades to zero once the body tilts past about 35° and needs a foot on the floor, so big swings, lost legs, hits and collisions really can knock a fighter over. After a fall the fighter gets back up after about 1.3 s, provided at least one leg still works.
-- **The sword** is pulled toward the joystick target by the arms' strength (a limited force and torque). The reaction goes into the torso, so hard swings shove your own body around.
-- **Cuts** switch off the collision between that blade and that limb and lock the blade into its cutting plane (slash) or along its own axis (stab). Flesh drags on the blade, and depth is measured every frame.
+- **Walking** is a stepping controller. It watches where the body is falling to and swings a foot there by inverse kinematics. The standing leg pushes the body along through a force pair between the torso and the planted foot, so a foot in the air or a slipping foot can't push.
+- **Balance** comes from the feet. A leg can only push as if it stood somewhere on the soles (`FOOT_SUPPORT`) plus a small helping hand of 8 cm (`BALANCE_HELP`). A bigger push has to be caught with a step. There is also a weak "core strength" torque that keeps the back straight while a foot is on the floor.
+- **Falling**: when the body gets too far ahead of the feet (`LOST_FROM` to `LOST_AT`) the muscles let go and the fighter drops as a ragdoll. After about 1.3 s he pulls his feet in and stands up, if at least one leg still works. Standing up does get a lift from an invisible hand, at most 80 % of his weight. On one leg he hops.
+- **The sword** follows the joystick with limited turning speed and acceleration, and the arms have limited force and torque. That is what makes it feel heavy. The reaction goes into the torso, so hard swings shove your own body around.
+- **Cuts** switch off the collision between that blade and that limb and lock the blade into its cutting plane (slash) or along its own axis (stab). Flesh pushes back with a real force. When the blade stops, it slides back out along the same line, and collision returns once it is clear. Damage and bleeding grow faster than the depth.
+- **No swords left**: if both fighters have lost their sword for 5 s, the healthier one (after bleeding) wins the round.
 
-Run the automated checks (standing, swinging, walking in every direction, chaos input, cutting, stabbing, full bot-vs-bot matches):
+Run the automated checks (standing, swinging, walking, shoves, falling, stick mashing, cutting, stabbing, full bot-vs-bot matches):
 ```
 npm test
 ```

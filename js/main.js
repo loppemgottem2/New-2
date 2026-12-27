@@ -4,7 +4,7 @@
 // =====================================================================
 import { CONFIG } from './config.js';
 import { World } from './physics.js';
-import { Fighter, fighterPairFilter, LIMB_NAMES, SWORD_GEO, SWORD_GUARD } from './fighter.js';
+import { Fighter, fighterPairFilter, SWORD_GEO, SWORD_GUARD } from './fighter.js';
 import { Match } from './match.js';
 import { Bot } from './bot.js';
 import { GameRenderer, THREE } from './render.js';
@@ -426,9 +426,10 @@ $('btn-search-cancel').addEventListener('click', () => { sound.click(); if (sear
 $('btn-rematch').addEventListener('click', () => { sound.click(); if (session && session.rematch) session.rematch(); });
 $('btn-results-menu').addEventListener('click', () => { sound.click(); leaveToMenu(''); });
 
-const PREVIEW = !!window.RD_PREVIEW; // single-page preview build: no peer-to-peer allowed
+const PREVIEW = window.RD_PREVIEW; // address of the full game, set on hosts that don't allow peer-to-peer (claude.ai)
+if (PREVIEW) for (const id of ['btn-quick', 'btn-private']) $(id).querySelector('small').textContent = 'Only on the full website';
 function requireNet() {
-  if (PREVIEW) { notice('Online matches work in the full version of the game (hosted on GitHub Pages). This preview can fight bots.'); return false; }
+  if (PREVIEW) { notice('Online matches need the full website: ' + PREVIEW.replace('https://', '')); return false; }
   if (Net.netAvailable()) return true;
   notice('Online play could not load (are you offline?). You can still fight bots.');
   return false;
@@ -569,7 +570,7 @@ syncSettingsUI();
 checkOrientation();
 show(NEEDS_SPLASH && !isFullscreen() ? 'splash' : 'menu');
 setupFullscreenTip();
-if (!MOBILE_OK) { show('gate'); $('gate-url').textContent = location.href.split('#')[0]; }
+if (!MOBILE_OK) { show('gate'); $('gate-url').textContent = PREVIEW || location.href.split('#')[0]; $('gate-dev').hidden = !!PREVIEW; }
 document.body.classList.add('ready');
 requestAnimationFrame(frame);
 // debug handle

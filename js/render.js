@@ -197,7 +197,7 @@ class FighterView {
       const host = this.meshes[limb]; if (!host) continue;
       const lp = w.local;
       if (w.stump) {
-        const r = (LIMB_INFO[limb].r || 0.06) * 1.02;
+        const r = (w.size ?? 0.6) * 0.1 * 1.06;
         const s = new THREE.Mesh(R.geo.stump, R.mat.stump);
         s.scale.setScalar(r);
         s.position.set(lp.x, lp.y, lp.z);
@@ -320,12 +320,10 @@ class Effects {
     }
     this.drops.count = n; this.drops.instanceMatrix.needsUpdate = true;
     // growing decals
-    let changed = false;
     for (let i = 0; i < this.decalData.length; i++) {
       const d = this.decalData[i];
-      if (d && d.s < d.grow) { d.s = Math.min(d.grow, d.s + dt * 0.02); this._writeDecal(i, d); changed = true; }
+      if (d && d.s < d.grow) { d.s = Math.min(d.grow, d.s + dt * 0.02); this._writeDecal(i, d); }
     }
-    void changed;
     let k = 0;
     for (let i = this.sp.length - 1; i >= 0; i--) {
       const s = this.sp[i];
@@ -579,8 +577,6 @@ export class GameRenderer {
     const p = new THREE.Vector3(-u.z, 0, u.x);
     const curDir = new THREE.Vector3(cs.pos.x - mid.x, 0, cs.pos.z - mid.z).normalize();
     const beta = 0.82; // radians from straight behind the player toward the side
-    const dirA = u.clone().multiplyScalar(-Math.cos(beta)).addScaled ? null : null;
-    void dirA;
     const d1 = new THREE.Vector3().copy(u).multiplyScalar(-Math.cos(beta)).add(p.clone().multiplyScalar(Math.sin(beta)));
     const d2 = new THREE.Vector3().copy(u).multiplyScalar(-Math.cos(beta)).add(p.clone().multiplyScalar(-Math.sin(beta)));
     const want = (d1.dot(curDir) >= d2.dot(curDir) - 0.25 * cs.side) ? d1 : d2;
@@ -593,7 +589,7 @@ export class GameRenderer {
     }
     rad = Math.min(rad, 7.5);
     const portrait = this.camera.aspect < 1.2;
-    const targetDist = Math.max(3.3, rad * (portrait ? 3.2 : 2.25) + 1.0);
+    const targetDist = Math.max(3.0, rad * (portrait ? 3.0 : 1.85) + 0.8);
     cs.dist += (targetDist - cs.dist) * (1 - Math.exp(-dt * (targetDist > cs.dist ? 4 : 1.5)));
     const height = 1.05 + cs.dist * 0.36;
     const camPos = mid.clone().addScaledVector(want, cs.dist); camPos.y = height;
