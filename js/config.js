@@ -2,7 +2,7 @@
 //  CONFIG.JS — every tunable number of Ragdoll Duelists in one place.
 // =====================================================================
 export const CONFIG = {
-  VERSION: '2.2.0',
+  VERSION: '2.3.0',
 
   PHYSICS: {
     STEP: 1 / 60,          // fixed simulation step (seconds)
@@ -53,11 +53,14 @@ export const CONFIG = {
     AIM_RATE: 15,          // 1/s — how eagerly the arms follow the thumb
     AIM_ACCEL: 40,         // stick units/s^2 — a swing has to build up its speed: long strokes hit hard, short ones don't
     TIRE: 0.05,            // strength used per metre the tip travels (a full swing is 3-4 m)
+    HEAVE: 2,              // ... and this much more for heaving it upward
     RECOVER: 1.1,          // strength won back per second with the blade at rest
     REST_SPEED: 2.5,       // m/s — slower than this counts as resting
     TIRED: 0.4,            // speed and weight left in arms that are worn out
     AIM_SPEED: 8,          // stick units/s — top swing speed (2 units = edge to edge)
     HIP_LEAD: 13,          // 1/s — how quickly hips and shoulders follow the thumb (they lead, the arms follow)
+    CHOP: 1.25,            // how much harder the arms pull up and down than sideways
+    BODY_BEND: 0.24,       // rad per stick unit the body bends into a chop
     BODY_TURN: 0.95,        // rad the body turns into a full swing, each way
     THRUST_RATE: 9,        // 1/s — how fast the arms shoot forward
     LUNGE_SPEED: 1.7,      // m/s — step the whole body throws into a thrust
@@ -73,6 +76,7 @@ export const CONFIG = {
 
   COMBAT: {
     SLASH_SPEED: 3.5,      // m/s edge speed needed to bite into a limb (slower = just bumps)
+    SKULL: 2.7,            // the skull resists a cut from straight above this much more
     SLASH_MASS: 1.25,      // kg behind the edge in a full swing (blade, arms and body): energy = 1/2 m v^2
     STAB_MASS: 3.0,        // kg behind the point of a real thrust: arms and body follow it
     FLICK_MASS: 0.25,      // kg behind a flick of the wrists or a small circle: just the end of the blade

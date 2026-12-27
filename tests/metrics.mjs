@@ -27,6 +27,18 @@ export function pushMetric(J, ang, assist = true) {
   }
   return { fell, steps: f.gait.stepCount - steps0 };
 }
+// speed of the tip through one swing: how many times it slows down and speeds up again on the way
+export function flowMetric(from, to, thumb) {
+  const w = makeWorld(), f = new Fighter(w, {}); f.opponent = { parts: { torso: { pos: new V3(0, 1.1, 1.6) }, head: { pos: new V3(0, 1.68, 1.6) } }, detached: {} };
+  const T = new V3(0, SWORD_GEO.tipY, 0), tip = new V3(), v = new V3(), sp = []; let low = 9;
+  for (let i = 0; i < 90; i++) {
+    const u = Math.max(0, Math.min(1, (i / 60 - 0.85) / thumb)), s = i < 24 ? [0, 0.72] : [from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u];
+    f.input.sx = s[0]; f.input.sy = s[1]; f.update(dt); w.step(dt); f.sword.localToWorld(T, tip); f.sword.pointVelocity(tip, v);
+    if (i > 50) { sp.push(v.len()); low = Math.min(low, tip.y); }
+  }
+  let stalls = 0; for (let i = 1; i < sp.length - 1; i++) if (sp[i] < sp[i - 1] && sp[i] <= sp[i + 1] && Math.min(Math.max(...sp.slice(0, i)), Math.max(...sp.slice(i))) - sp[i] > 4) stalls++;
+  return { peak: +Math.max(...sp).toFixed(1), stalls, lowestTip: +low.toFixed(2) };
+}
 export function swingMetric(from, to) {
   const w = makeWorld(); const f = new Fighter(w, {}); f.opponent = { parts: { torso: { pos: new V3(0, 1, 5000) } } };
   const tip = new V3(), v = new V3(), T = new V3(0, SWORD_GEO.tipY, 0); let peak = 0, t90 = -1, over = 0, jit = 0;

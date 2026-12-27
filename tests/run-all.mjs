@@ -12,7 +12,7 @@ const groups = {
     const { makeWorld, finite, Fighter } = await import('./harness.mjs');
     const { runSwing } = await import('./swing.mjs');
     const { runPedestal } = await import('./pedestal.mjs');
-    const { pushMetric, walkMetric, swingMetric } = await import('./metrics.mjs');
+    const { pushMetric, walkMetric, swingMetric, flowMetric } = await import('./metrics.mjs');
     const w = makeWorld(), f = new Fighter(w, {});
     let maxTilt = 0; for (let i = 0; i < 600; i++) { f.update(1 / 60); w.step(1 / 60); maxTilt = Math.max(maxTilt, f.tilt); }
     const drift = Math.hypot(f.parts.torso.pos.x, f.parts.torso.pos.z);
@@ -20,7 +20,14 @@ const groups = {
     for (const seed of [1, 2]) { const r = runSwing({ seed, seconds: 20 }); check(`hard swings don't topple him (seed ${seed})`, r.falls === 0 && r.finite, r); }
     for (const [a, b] of [[[1, 0], [-1, 0]], [[0, 1], [0, -1]], [[0, 0.72], [1, 0]]]) {
       const r = swingMetric(a, b);
-      check(`swing ${r.swing} is heavy but sure`, r.peak > 8 && r.peak < 24 && r.restErr < 0.05 && r.restSpeed < 0.8, r);
+      check(`swing ${r.swing} is heavy but sure`, r.peak > 8 && r.peak < 28 && r.restErr < 0.05 && r.restSpeed < 0.8, r);
+    }
+    // a chop has to flow at least as well as a swing to the side: from straight, crooked and half gestures
+    const chops = [[[0, 1], [0, -1], 21], [[0.3, 0.92], [-0.2, -0.95], 21], [[-0.3, 0.92], [0.2, -0.95], 21], [[0, 0.72], [0, -0.9], 13]];
+    for (const T of [0.1, 0.2, 0.35]) {
+      const c = chops.map(([a, b]) => flowMetric(a, b, T)), s = [[1, 0.1], [-1, 0.1], [1, 0.3], [-1, 0.3]].map(([k, y]) => flowMetric([0.95 * k, y], [-0.95 * k, y], T)), sum = (l) => l.reduce((n, r) => n + r.stalls, 0);
+      check(`chops flow as smoothly as side swings (thumb ${T} s)`, sum(c) <= sum(s) && c.every((r, i) => r.stalls <= 1 && r.lowestTip > 0.02 && r.peak >= chops[i][2] * (T > 0.3 ? 0.7 : 1)),
+        { chopStalls: sum(c), sideStalls: sum(s), chopPeaks: c.map((r) => r.peak), lowestTip: Math.min(...c.map((r) => r.lowestTip)) });
     }
     for (const d of [[0, 1], [0, -1], [1, 0], [-1, 0], [0.7, 0.7]]) { const r = walkMetric(d); check(`walks ${r.dir}`, r.falls === 0 && r.speed > 0.7 && r.drift < 0.25 && r.bob < 0.12 && r.ok, r); }
     const push = (J) => { let n = 0; for (let k = 0; k < 8; k++) n += pushMetric(J, k * Math.PI / 4).fell; return n; };
@@ -69,7 +76,7 @@ const groups = {
   async circlesBig() { await circles([0.45, 0.65, 0.8, 1], 25, 100); },
   async spam() {
     const { rounds } = await import('./ladder.mjs');
-    for (const [who, foe, most] of [['c0.3', '3', 0.2], ['c0.7', '4', 0.25], ['strokes', '6', 0.4]]) { const r = rounds(who, foe, 14); check(`spamming (${who}) loses to a level ${foe} bot`, r.share <= most, { won: r.a, lost: r.b, draws: r.draw }); }
+    for (const [who, foe, most] of [['c0.3', '3', 0.2], ['c0.7', '4', 0.25], ['strokes', '6', 0.4], ['chops', '6', 0.4]]) { const r = rounds(who, foe, 14); check(`spamming (${who}) loses to a level ${foe} bot`, r.share <= most, { won: r.a, lost: r.b, draws: r.draw }); }
   },
   async ladderLow() { await ladder([['4', '1'], ['average', '1']]); },
   async ladderMid() { await ladder([['7', '4'], ['7', 'novice']]); },

@@ -42,9 +42,9 @@ class Person {
   }
 }
 // Someone who only walks at you and spams: circles of one size ("c0.3"), or flat full strokes
-// from side to side without ever stopping ("strokes").
+// from side to side without ever stopping ("strokes") or up and down ("chops").
 class Spammer {
-  constructor(size, rng) { this.size = size; this.rng = rng; this.a = rng() * 6.28; this.n = 0; }
+  constructor(size, rng, down) { this.size = size; this.down = down; this.rng = rng; this.a = rng() * 6.28; this.n = 0; }
   update(dt, f, match) {
     const o = f.opponent.parts.torso.pos, p = f.parts.torso.pos, dx = o.x - p.x, dz = o.z - p.z, g = Math.hypot(dx, dz) || 1, q = this.rng, I = f.input;
     const k = g > 1.3 ? 1 : g < 1 ? -0.4 : 0; I.mx = (dx / g) * k; I.mz = (dz / g) * k;
@@ -52,9 +52,10 @@ class Spammer {
     if (match.state === 'fight') this.a += dt * (this.size ? this.hz * this.way : 1.1) * 6.283;
     const x = this.size ? this.c[0] + this.size * Math.sin(this.a) : 0.95 * Math.sign(Math.sin(this.a)), y = this.size ? this.c[1] + this.size * Math.cos(this.a) : 0.15, l = Math.max(1, Math.hypot(x, y));
     I.sx = x / l; I.sy = y / l;
+    if (this.down) { I.sx = 0; I.sy = 0.95 * Math.sign(Math.sin(this.a)); }
   }
 }
-const player = (n, rng) => (PEOPLE[n] ? new Person(n, rng) : /^c\d|^strokes/.test(n) ? new Spammer(n === 'strokes' ? 0 : +n.slice(1), rng) : new Bot(+n, rng));
+const player = (n, rng) => (PEOPLE[n] ? new Person(n, rng) : /^c\d|^strokes|^chops/.test(n) ? new Spammer(n[1] > '9' ? 0 : +n.slice(1), rng, n === 'chops') : new Bot(+n, rng));
 export function rounds(a, b, n = 16, seed0 = 1) {
   const r = { a: 0, b: 0, draw: 0, secs: 0, stuck: 0 };
   for (let s = 0; s < n; s++) {

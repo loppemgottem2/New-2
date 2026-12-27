@@ -120,6 +120,8 @@ class SlashCut extends Cut {
     }
     if (u.lenSq() < 1e-8) u.copy(n);
     this.startRaw = _d.subVectors(contactBlade, contactLimb).dot(u.normalize()) + this.r;
+    // the top of the skull is much harder than the neck and the face
+    this.hard = this.kind === 'head' ? 1 + CONFIG.COMBAT.SKULL * Math.max(0, -u.y) : 1;
     this.uL = u.applyQuatInv(body.q).clone();
   }
   solvePos(h) {
@@ -145,7 +147,7 @@ class SlashCut extends Cut {
     S.pointVelocity(_c1, _v1); Bd.pointVelocity(_c1, _v2); _v1.sub(_v2);
     const into = _v1.dot(u); this.speedNow = into;
     if (this.phase === 'out') driveSpeed(S, Bd, _c1, u, into, Math.min(into, -CC.OUT_SPEED), CC.OUT_FORCE, h);
-    else this._plough(Bd, _c1, u, into, KIND[this.kind].cut * (0.3 + 0.7 * (this.cover ?? 1)), this.mass, h);
+    else this._plough(Bd, _c1, u, into, KIND[this.kind].cut * this.hard * (0.3 + 0.7 * (this.cover ?? 1)), this.mass, h);
     // drawing the blade lengthwise through the wound rubs a little
     const y = _d.set(0, 1, 0).applyQuat(S.q);
     driveSpeed(S, Bd, _c1, y, _v1.dot(y), 0, 40, h);
