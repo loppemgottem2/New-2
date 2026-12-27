@@ -234,6 +234,7 @@ class Session {
     const order = [me, other];
     const sc = [this.src.scores[this.me], this.src.scores[1 - this.me]];
     hud.update(dt, order, sc, this.src.round);
+    sticks.setArms(me.fresh ?? 1);
   }
   end() {
     sticks.setEnabled(false);

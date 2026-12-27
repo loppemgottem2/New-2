@@ -19,7 +19,7 @@
 //  bleed). A stab right through a limb disables it; a stab to the head
 //  or heart kills.
 // =====================================================================
-import { V3, Quat, quatToRotVec, clamp, closestSegSeg } from './math.js';
+import { V3, Quat, quatToRotVec, clamp, lerp, closestSegSeg } from './math.js';
 import { World, applyLinear, applyAngular, applyVelImpulse, genInvMassPos } from './physics.js';
 import { LIMB_INFO, SWORD_GEO } from './fighter.js';
 import { CONFIG } from './config.js';
@@ -108,6 +108,7 @@ class SlashCut extends Cut {
     this.nL = _a.set(1, 0, 0).applyQuat(sword.q).clone().applyQuatInv(body.q);
     this.swordPt = sword.worldToLocal(contactBlade, new V3());
     this.edgeSign = edgeSign;
+    this.mass = CONFIG.COMBAT.SLASH_MASS; // kg of blade, arms and body behind this swing
     // cutting direction: across the limb, in that plane, the way the edge is moving
     const axis = new V3().subVectors(body.capsules[0].wb, body.capsules[0].wa);
     const n = _a.set(1, 0, 0).applyQuat(sword.q);
@@ -144,7 +145,7 @@ class SlashCut extends Cut {
     S.pointVelocity(_c1, _v1); Bd.pointVelocity(_c1, _v2); _v1.sub(_v2);
     const into = _v1.dot(u); this.speedNow = into;
     if (this.phase === 'out') driveSpeed(S, Bd, _c1, u, into, Math.min(into, -CC.OUT_SPEED), CC.OUT_FORCE, h);
-    else this._plough(Bd, _c1, u, into, KIND[this.kind].cut * (0.3 + 0.7 * (this.cover ?? 1)), CC.SLASH_MASS, h);
+    else this._plough(Bd, _c1, u, into, KIND[this.kind].cut * (0.3 + 0.7 * (this.cover ?? 1)), this.mass, h);
     // drawing the blade lengthwise through the wound rubs a little
     const y = _d.set(0, 1, 0).applyQuat(S.q);
     driveSpeed(S, Bd, _c1, y, _v1.dot(y), 0, 40, h);
@@ -285,6 +286,7 @@ export class Combat {
       const cut = new SlashCut(this, sword, body, swordPt.clone(), limbPt.clone(), going.edgeSign);
       sword.pointVelocity(swordPt, _v1); body.pointVelocity(swordPt, _v2);
       const across = _v1.sub(_v2).dot(_e.copy(cut.uL).applyQuat(body.q));
+      cut.mass = going.mass;
       if (going.phase === 'in' && across > 1) this._start(cut, across, 0, going);
       else this._letPass(sword, body);
       return false;
@@ -307,15 +309,18 @@ export class Combat {
     const pointing = Y.dot(into) > 0.6 && att.poised, press = pointing && att.reachOut > 0.3 && va > 0; // point already on the skin: arms alone push it in a little
     if (t > 0.86 && (fastStab || press)) {
       const tip = new V3(0, SWORD_GEO.tipY - 0.01, 0).applyQuat(sword.q).add(sword.pos);
-      this._start(new StabCut(this, sword, body, tip), va, Math.max(press ? CC.PRESS_ENERGY : 0, 0.5 * CC.STAB_MASS * va * va));
+      const E = Math.max(press ? CC.PRESS_ENERGY : 0, 0.5 * lerp(CC.FLICK_MASS, CC.STAB_MASS, Math.max(att.reachOut, att.weight)) * va * va - CC.SKIN_STAB);
+      if (E <= 0) return true;
+      this._start(new StabCut(this, sword, body, tip), va, E);
       return false;
     }
     const edgeSign = Math.sign(ve) || 1;
     if (!(pointing && t > 0.86) && Math.abs(ve) > CC.SLASH_SPEED && Math.abs(ve) > Math.abs(vf) * 1.1 && Z.dot(into) * edgeSign > 0.15) {
       const cut = new SlashCut(this, sword, body, swordPt.clone(), limbPt.clone(), edgeSign);
       const across = v.dot(_e.copy(cut.uL).applyQuat(body.q)); // only the speed across the limb cuts
-      this._start(cut, Math.max(0, across), 0.5 * CC.SLASH_MASS * across * across);
-      return false;
+      cut.mass = lerp(CC.FLICK_MASS, CC.SLASH_MASS, att.weight);
+      const E = 0.5 * cut.mass * Math.max(0, across) ** 2 - CC.SKIN;
+      if (E > 0) { this._start(cut, across, E); return false; }
     }
     // blunt hit with the flat or a slow edge
     const vn = Math.abs(v.dot(into));

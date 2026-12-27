@@ -31,11 +31,11 @@ export function swingMetric(from, to) {
   const w = makeWorld(); const f = new Fighter(w, {}); f.opponent = { parts: { torso: { pos: new V3(0, 1, 5000) } } };
   const tip = new V3(), v = new V3(), T = new V3(0, SWORD_GEO.tipY, 0); let peak = 0, t90 = -1, over = 0, jit = 0;
   const axis = new V3(), axis0 = new V3();
-  for (let i = 0; i < 170; i++) {
+  for (let i = 0; i < 230; i++) {
     const s = i < 60 ? from : to; f.input.sx = s[0]; f.input.sy = s[1]; f.update(dt); w.step(dt);
     f.sword.localToWorld(T, tip); f.sword.pointVelocity(tip, v);
     axis.set(0, 1, 0).applyQuat(f.sword.q);
-    if (i >= 60) { peak = Math.max(peak, v.len()); const e = Math.acos(Math.min(1, axis.dot(f.tipDir))); if (t90 < 0 && i > 65 && e < 0.12 && Math.hypot(f.aim.x - to[0], f.aim.y - to[1]) < 0.08) t90 = (i - 60) * dt; if (i > 130) jit = Math.max(jit, v.len()); if (i === 169) over = e; }
+    if (i >= 60) { peak = Math.max(peak, v.len()); const e = Math.acos(Math.min(1, axis.dot(f.tipDir))); if (t90 < 0 && i > 65 && e < 0.12 && Math.hypot(f.aim.x - to[0], f.aim.y - to[1]) < 0.08) t90 = (i - 60) * dt; if (i > 170) jit = Math.max(jit, v.len()); if (i === 229) over = e; }
   }
   return { swing: from + '>' + to, peak: +peak.toFixed(1), settle: +t90.toFixed(2), restErr: +over.toFixed(2), restSpeed: +jit.toFixed(2), fell: f.fallen, steps: f.gait.stepCount };
 }

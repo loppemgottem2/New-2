@@ -14,8 +14,8 @@ export const STYLES = {
   thrusts: (t) => (t % 1.6 < 0.8 ? [0, 0.45] : [0, 0.02]),
   chops: (t) => (t % 1.6 < 0.9 ? [0.05, 1] : [0, -0.7]),
 };
-export function trial(style, { seconds = 6, dist = 1.4, victim = [1, -0.5], walk = 0.35 } = {}) {
-  const w = makeWorld(), A = new Fighter(w, { z: -dist / 2 }), B = new Fighter(w, { z: dist / 2, yaw: Math.PI });
+export function trial(style, { seconds = 6, dist = 1.4, victim = [1, -0.5], walk = 0.35, from = dist } = {}) {
+  const w = makeWorld(), A = new Fighter(w, { z: -from / 2 }), B = new Fighter(w, { z: from / 2, yaw: Math.PI });
   A.opponent = B; B.opponent = A; const cm = new Combat(w, [A, B]);
   const hits = []; let peak = 0, kill = 0, ok = true; const tip = new V3(), v = new V3(), T = new V3(0, SWORD_GEO.tipY, 0);
   const start = cm._start.bind(cm);

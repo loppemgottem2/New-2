@@ -19,7 +19,7 @@
 //      chosen with the right joystick. The force goes through the torso,
 //      so hard swings really do push the swordsman around.
 // =====================================================================
-import { V3, Quat, clamp, lerp, smoothstep, wrapAngle } from './math.js';
+import { V3, Quat, clamp, lerp, smoothstep, wrapAngle, quatToRotVec } from './math.js';
 import {
   Body, Joint, capsuleInertia, sphereInertia, boxInertia,
   DRIVE_OFF, DRIVE_REL, DRIVE_CHILD_WORLD, DRIVE_PARENT_WORLD,
@@ -127,57 +127,52 @@ class SwordDrive {
     this.f = f;
     this.localPos = new V3();  // target grip-center in torso local frame
     this.localQ = new Quat();  // target sword orientation in torso local frame
+    this.vel = new V3();       // m/s the arms are carrying the hilt at, relative to the chest
+    this.spin = new V3();      // rad/s they are turning the blade at, relative to the chest
     this.strength = 1;
     this.enabled = true;
     this._tw = new V3(); this._gw = new V3(); this._r1 = new V3(); this._r2 = new V3(); this._n = new V3();
     this._q = new Quat(); this._rv = new V3(); this._v1 = new V3(); this._v2 = new V3();
   }
-  solvePos(h) {
+  // Muscles set a speed, they are not springs. The hands and the blade are moved at the speed
+  // the arms are swinging at (vel, spin) plus a small, limited correction toward where they
+  // should be. A blade that was held back by something and then slips free therefore goes on
+  // at the speed of the arms: nothing is stored up that could fling it forward.
+  solveVel(h) {
     const s = this.strength; if (!this.enabled || s <= 0.01) return;
     const torso = this.f.parts.torso, sword = this.f.sword, C = CONFIG.SWORD;
     const tw = this._tw.copy(this.localPos).applyQuat(torso.q).add(torso.pos);
     const gw = this._gw.copy(SWORD_GEO.gripCenter).applyQuat(sword.q).add(sword.pos);
-    const n = this._n.subVectors(tw, gw); const dist = n.len();
-    if (dist > 1e-7) {
-      n.scale(1 / dist);
-      this._r1.subVectors(gw, sword.pos); this._r2.subVectors(tw, torso.pos);
-      applyLinear(sword, torso, this._r1, this._r2, n, dist, 1 / (C.LIN_STIFF * s), h, C.MAX_FORCE * s * h * h);
+    const want = this._n.subVectors(tw, gw).scale(C.HOLD_RATE);
+    let l = want.len(), top = C.CATCH_SPEED + 0.4 * this.vel.len(); if (l > top) want.scale(top / l);
+    sword.pointVelocity(gw, this._v1); torso.pointVelocity(gw, this._v2);
+    want.add(this.vel).sub(this._v1.sub(this._v2));
+    l = want.len();
+    if (l > 1e-6) {
+      const n = want.scale(1 / l);
+      this._r1.subVectors(gw, sword.pos); this._r2.subVectors(gw, torso.pos);
+      const w = genInvMassPos(sword, this._r1, n) + genInvMassPos(torso, this._r2, n);
+      n.scale(Math.min((l * C.GRIP) / w, C.MAX_FORCE * s * h));
+      applyVelImpulse(sword, torso, this._r1, this._r2, n);
     }
     const q = this._q.copy(torso.q).multiply(this.localQ);
     _q2.copy(sword.q).conjugate(); q.multiply(_q2);
-    if (q.w < 0) { q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
-    const sn = Math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
-    if (sn > 1e-8) {
-      const ang = 2 * Math.atan2(sn, q.w), k = ang / sn;
-      applyAngular(sword, torso, q.x * k, q.y * k, q.z * k, 1 / (C.ANG_STIFF * s), h, C.MAX_TORQUE * s * h * h);
-    }
-  }
-  solveVel(h) {
-    const s = this.strength; if (!this.enabled || s <= 0.01) return;
-    const torso = this.f.parts.torso, sword = this.f.sword, C = CONFIG.SWORD;
-    const gw = this._gw.copy(SWORD_GEO.gripCenter).applyQuat(sword.q).add(sword.pos);
-    sword.pointVelocity(gw, this._v1); torso.pointVelocity(gw, this._v2);
-    const dv = this._v1.sub(this._v2);
-    const m = dv.len();
-    if (m > 1e-6) {
-      const n = this._n.copy(dv).scale(1 / m);
-      this._r1.subVectors(gw, sword.pos); this._r2.subVectors(gw, torso.pos);
-      const w = genInvMassPos(sword, this._r1, n) + genInvMassPos(torso, this._r2, n);
-      const f = Math.min(1, C.LIN_DAMP * s * h);
-      n.scale(-(m * f) / w);
-      applyVelImpulse(sword, torso, this._r1, this._r2, n);
-    }
-    const dw = this._rv.subVectors(sword.angVel, torso.angVel);
-    const mw = dw.len();
-    if (mw > 1e-6) {
-      const n = this._n.copy(dw).scale(1 / mw);
+    const turn = quatToRotVec(q, this._rv).scale(C.HOLD_RATE);
+    l = turn.len(); top = C.CATCH_SPIN + 0.4 * this.spin.len(); if (l > top) turn.scale(top / l);
+    turn.add(this.spin).sub(this._v1.subVectors(sword.angVel, torso.angVel));
+    l = turn.len();
+    if (l > 1e-6) {
+      const n = turn.scale(1 / l);
       const w = genInvMassRot(sword, n) + genInvMassRot(torso, n);
-      const f = Math.min(1, C.ANG_DAMP * s * h);
-      n.scale(-(mw * f) / w);
+      n.scale(Math.min((l * C.GRIP) / w, C.MAX_TORQUE * s * h));
       applyAngVelImpulse(sword, torso, n);
     }
   }
 }
+
+// how far round the blade goes at the edge of the stick circle (radians from straight ahead);
+// cu = 1 up, 0 sideways, -1 down
+const stickRim = (cu) => (cu >= 0 ? lerp(2.3, 2.45, cu) : lerp(2.3, 1.25, -cu));
 
 // ---------------------------------------------------------------------
 //  Fighter
@@ -375,6 +370,8 @@ export class Fighter {
     this.lead = { x: SWORD_GUARD.x, y: SWORD_GUARD.y }; // hips and shoulders: they start a swing, the arms follow
     this.effort = 0;                   // 0..1 how hard he is swinging right now
     this.lunge = 0; this.wasOut = false; // s left of the step that goes into a thrust
+    this.fresh = 1; this.power = 1;    // arms: 1 = rested, 0 = worn out; and how much of their strength is left
+    this.stroke = 0; this.strokeDir = new V3(0, 1, 0); this.weight = 0; // see _strokeUpdate
     this.poised = false; this.chamber = 0; this.pulling = false; this.rest = 0;
     this.reachOut = 0;                 // 0 = arms chambered, 1 = arms fully extended (thrust)
     this.moveVel = new V3();           // smoothed walking velocity
@@ -405,22 +402,32 @@ export class Fighter {
     const l = Math.hypot(tx, ty); if (l > 1) { tx /= l; ty /= l; }
     const w = C.AIM_RATE;
     let ax = (tx - a.x) * w * w - a.vx * 2 * w, ay = (ty - a.y) * w * w - a.vy * 2 * w;
-    const am = Math.hypot(ax, ay); if (am > C.AIM_ACCEL) { ax *= C.AIM_ACCEL / am; ay *= C.AIM_ACCEL / am; }
+    const tired = this.power, most = C.AIM_ACCEL * tired, top = C.AIM_SPEED * tired; // tired arms swing slower
+    const am = Math.hypot(ax, ay); if (am > most) { ax *= most / am; ay *= most / am; }
     a.vx += ax * dt; a.vy += ay * dt;
-    const vm = Math.hypot(a.vx, a.vy); if (vm > C.AIM_SPEED) { a.vx *= C.AIM_SPEED / vm; a.vy *= C.AIM_SPEED / vm; }
+    const vm = Math.hypot(a.vx, a.vy); if (vm > top) { a.vx *= top / vm; a.vy *= top / vm; }
     a.x += a.vx * dt; a.y += a.vy * dt;
     const r = Math.hypot(a.x, a.y);
     if (r > 1) { // stay on the rim and lose the outward speed
       a.x /= r; a.y /= r;
       const out = a.vx * a.x + a.vy * a.y; if (out > 0) { a.vx -= out * a.x; a.vy -= out * a.y; }
     }
+    // the arms can't run ahead of a blade that something is holding back
+    if (this.swordHeld && this.chamber < 0.3) {
+      const s = this._bladeStick(_c), ex = a.x - s.x, ey = a.y - s.y, e = Math.hypot(ex, ey), most = 0.22 + 0.05 * Math.hypot(a.vx, a.vy);
+      if (e > most && s.z < 2.6) {
+        a.x = s.x + (ex * most) / e; a.y = s.y + (ey * most) / e;
+        const out = (a.vx * ex + a.vy * ey) / e; if (out > 0) { a.vx -= (0.5 * out * ex) / e; a.vy -= (0.5 * out * ey) / e; }
+      }
+    }
     // hips and shoulders go first and pull the arms after them
     const b = this.lead, q = Math.min(1, C.HIP_LEAD * dt);
     b.x += (tx - b.x) * q; b.y += (ty - b.y) * q;
     this.effort += (Math.min(1, Math.hypot(a.vx, a.vy) / (C.AIM_SPEED * 0.75)) - this.effort) * Math.min(1, dt * 14);
     // thumb resting in the middle (not just passing through) = a thrust
-    const moved = Math.hypot(tx - a.tx, ty - a.ty) / dt; a.tx = tx; a.ty = ty;
-    this.poisedT = Math.hypot(tx, ty) < 0.36 && moved < 1.2 ? (this.poisedT || 0) + dt : 0;
+    // (resting = staying at one spot: a.tx, a.ty; drawing tiny circles isn't resting)
+    const away = Math.hypot(tx - a.tx, ty - a.ty) > 0.08; if (away) { a.tx = tx; a.ty = ty; }
+    this.poisedT = Math.hypot(tx, ty) < 0.36 && !away ? (this.poisedT || 0) + dt : 0;
     this.poised = this.poisedT > 0.09;
     // aim settled on it = push the point forward
     const still = 1 - smoothstep((Math.hypot(a.vx, a.vy) - 0.6) / 1.6);
@@ -432,6 +439,34 @@ export class Fighter {
     if (!this.poised) this.rest = Math.min(this.rest, 0.1);
     const want = this.rest > 0 ? 0 : smoothstep((0.4 - Math.min(1, r)) / 0.12) * still * lined;
     this.reachOut += clamp(want - this.reachOut, -3.2 * dt, C.THRUST_RATE * dt);
+  }
+
+  // How much body is behind the blade: the length (m) of the stroke the tip is on right now.
+  // Going one way it keeps growing, turning round uses it up: a full swing gets to 1 m and
+  // more, small circles never get past their own radius however fast they go.
+  _strokeUpdate(dt) {
+    const S = this.sword, t = this.parts.torso, tip = _a.set(0, SWORD_GEO.tipY, 0).applyQuat(S.q).add(S.pos), v = S.pointVelocity(tip, _b).sub(t.vel);
+    const sp = v.len(), was = this.strokeDir;
+    if (sp < 1) this.stroke *= Math.max(0, 1 - 12 * dt);
+    else {
+      v.scale(1 / sp);
+      this.stroke = this.stroke * Math.exp(-Math.acos(clamp(v.dot(was), -1, 1))) + sp * dt;
+      was.copy(v);
+    }
+    // Swinging costs strength, holding still for a moment brings it back. Two or three full
+    // swings in a row are free; whoever never stops gets slower and hits weaker.
+    const C = CONFIG.SWORD;
+    this.fresh = clamp(this.fresh + (sp > C.REST_SPEED ? -C.TIRE * sp : C.RECOVER * (1 - sp / C.REST_SPEED)) * dt, 0, 1);
+    this.power = lerp(C.TIRED, 1, smoothstep(this.fresh / 0.5));
+    this.weight = this.swordHeld ? smoothstep((this.stroke - 0.4) / 0.6) * this.power : 0;
+  }
+
+  // the reverse of the map below: which stick position is the real blade at now? (z = angle from straight ahead)
+  _bladeStick(out) {
+    const d = _a.set(0, 1, 0).applyQuat(this.sword.q), fx = Math.sin(this.facing), fz = Math.cos(this.facing);
+    const dF = d.x * fx + d.z * fz, dR = -d.x * fz + d.z * fx, th = Math.acos(clamp(dF, -1, 1)), phi = Math.atan2(dR, d.y), cu = Math.cos(phi);
+    const r = Math.min(1, Math.pow(th / stickRim(cu), 1 / 1.2));
+    return out.set(r * Math.sin(phi), r * cu, th);
   }
 
   // world-space sword target from the aim point
@@ -447,7 +482,7 @@ export class Fighter {
     const r = Math.min(1, Math.hypot(sx, sy));
     const phi = Math.atan2(sx, sy); // 0 = up, +pi/2 = right
     const cu = Math.cos(phi);
-    const rim = cu >= 0 ? lerp(1.95, 2.2, cu) : lerp(1.95, 1.2, -cu);
+    const rim = stickRim(cu);
     const theta = rim * Math.pow(r, 1.2);
     const st = Math.sin(theta), ct = Math.cos(theta);
     const d = new V3().copy(F).scale(ct)
@@ -459,13 +494,13 @@ export class Fighter {
     const back = Math.max(0, -dF);                       // wound up behind the shoulder
     const high = back * Math.max(0, dU);
     // thumb in the middle: draw the hands back, ready to thrust. Slashing across: arms thrown out
-    const ahead = smoothstep((dF - 0.5) / 0.4) * lerp(lerp(-0.06, 0.20, this.effort), -0.27 - 0.12 * near, hip);
+    const ahead = smoothstep((dF - 0.5) / 0.4) * lerp(lerp(-0.04, 0.27, this.effort), -0.27 - 0.12 * near, hip), out = smoothstep((dF - 0.1) / 0.6) * this.effort * (1 - this.chamber); // out = arms stretched through the strike
     // grip centre: in front of the belly, travelling with the blade
     const base = torso.pos;
     const P = this.swTargetPos.copy(base)
-      .addScaled(UP, -0.10 + 0.05 * Math.max(0, dU) + 1.15 * high + 0.30 * Math.abs(dR) * (dU > -0.2 ? 1 : 0.4) * (1 - 0.6 * this.effort) + 0.05 * Math.max(0, -dU) + 0.15 * Math.max(thrust, this.chamber))
-      .addScaled(F, 0.31 + ahead * (1 - thrust) + 0.25 * thrust + 0.04 * Math.max(0, -dU) - 0.07 * Math.abs(dR) - 0.12 * back)
-      .addScaled(R, 0.40 * dR - 0.02 * (1 - thrust) + (0.05 + 0.15 * near) * hip);
+      .addScaled(UP, -0.10 + 0.14 * out + 0.05 * Math.max(0, dU) + 1.15 * high + 0.30 * Math.abs(dR) * (dU > -0.2 ? 1 : 0.4) * (1 - 0.6 * this.effort) + 0.05 * Math.max(0, -dU) + 0.15 * Math.max(thrust, this.chamber))
+      .addScaled(F, 0.31 + ahead * (1 - thrust) + 0.25 * thrust + 0.04 * Math.max(0, -dU) - 0.15 * Math.abs(dR) - 0.17 * back)
+      .addScaled(R, 0.46 * dR + 0.30 * back * Math.sign(dR) * Math.min(1, Math.abs(dR) * 2) - 0.02 * (1 - thrust) + (0.05 + 0.15 * near) * hip);
     // keep within arm reach of both shoulders
     const sh = _a.copy(base).addScaled(UP, GEO.shoulderY - GEO.torsoY);
     const off = _b.subVectors(P, sh); const ol = off.len();
@@ -972,6 +1007,7 @@ export class Fighter {
 
   _armsControl(dt) {
     const P = this.parts, J = this.joints;
+    this._strokeUpdate(dt);
     this._moveAim(dt);
     this._computeSwordTarget(this.aim.x, this.aim.y, false, dt);
     // sword drive strength from the arms holding it
@@ -982,8 +1018,17 @@ export class Fighter {
     armStr *= this.bind; // blade stuck in someone
     this.swordDrive.strength = armStr;
     const torso = P.torso;
-    this.swordDrive.localPos.copy(this.swTargetPos).sub(torso.pos).applyQuatInv(torso.q);
-    this.swordDrive.localQ.copy(torso.q).conjugate().multiply(this.swTargetQ);
+    // where the hilt and blade should be, and how fast the arms are taking them there
+    const D = this.swordDrive, was = this._wasP || (this._wasP = new V3()), wasQ = this._wasQ || (this._wasQ = new Quat());
+    const known = this._wasSet; this._wasSet = true;
+    was.copy(D.localPos); wasQ.copy(D.localQ);
+    D.localPos.copy(this.swTargetPos).sub(torso.pos).applyQuatInv(torso.q);
+    D.localQ.copy(torso.q).conjugate().multiply(this.swTargetQ);
+    if (known) {
+      D.vel.subVectors(D.localPos, was).scale(1 / dt).applyQuat(torso.q);
+      quatToRotVec(_q.copy(D.localQ).multiply(wasQ.conjugate()), D.spin).scale(1 / dt).applyQuat(torso.q);
+      const v = D.vel.len(), w = D.spin.len(); if (v > 6) D.vel.scale(6 / v); if (w > 26) D.spin.scale(26 / w);
+    }
     for (const side of ['R', 'L']) {
       const sh = J['shoulder' + side], el = J['elbow' + side], wr = J['wrist' + side];
       if (this.detached['uArm' + side]) { setDrive(sh, DRIVE_OFF, 0, 0, 0); setDrive(el, DRIVE_REL, 2, 2, 5); setDrive(wr, DRIVE_REL, 1, 1, 2); continue; }

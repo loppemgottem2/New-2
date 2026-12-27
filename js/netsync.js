@@ -21,7 +21,7 @@ export function encodeSnapshot(match, seq, events) {
     lh: LIMB_NAMES.map((n) => Math.round(f.limbHp[n])),
     dt: LIMB_NAMES.reduce((a, n, i) => a | (f.detached[n] ? 1 << i : 0), 0),
     ds: LIMB_NAMES.reduce((a, n, i) => a | (f.disabled[n] ? 1 << i : 0), 0),
-    sh: f.swordHeld ? 1 : 0,
+    sh: f.swordHeld ? 1 : 0, ar: r1(f.fresh ?? 1),
     w: f.wounds.map((w) => [LIMB_NAMES.indexOf(w.limb), r3(w.local.x), r3(w.local.y), r3(w.local.z), r1(w.rate || 0), (w.stump ? 1 : 0) | (w.detachedPart ? 2 : 0), r1(w.size ?? 0.5)]),
   }));
   return { t: 's', n: seq, b, g: [match.state, r1(match.timer), match.round, match.scores[0], match.scores[1], match.matchWinner, match.survivor ?? -1], f: fs, ev: events };
@@ -37,7 +37,7 @@ export class Mirror {
       for (const n of LIMB_NAMES) parts[n] = mirrorBody();
       const limbHp = {}, detached = {}, disabled = {};
       for (const n of LIMB_NAMES) { limbHp[n] = 100; detached[n] = false; disabled[n] = false; }
-      return { id, name: names[id], parts, sword: mirrorBody(), limbHp, detached, disabled, alive: true, hp: 100, bleedRate: 0, bleedPending: 0, wounds: [], swordHeld: true, fallen: false };
+      return { id, name: names[id], parts, sword: mirrorBody(), limbHp, detached, disabled, alive: true, hp: 100, bleedRate: 0, bleedPending: 0, wounds: [], swordHeld: true, fallen: false, fresh: 1 };
     });
     this.scores = [0, 0]; this.round = 1; this.state = 'intro'; this.timer = 0; this.matchWinner = -1; this.survivor = -1;
     this.buf = [];
@@ -53,7 +53,7 @@ export class Mirror {
     this.state = st; this.timer = tm; this.round = round; this.scores = [s0, s1]; this.matchWinner = mw; this.survivor = sv;
     s.f.forEach((d, i) => {
       const f = this.fighters[i];
-      f.hp = d.hp; f.alive = !!d.a; f.fallen = !!d.fl; f.bleedRate = d.br; f.bleedPending = d.bp; f.swordHeld = !!d.sh;
+      f.hp = d.hp; f.alive = !!d.a; f.fallen = !!d.fl; f.bleedRate = d.br; f.bleedPending = d.bp; f.swordHeld = !!d.sh; f.fresh = d.ar ?? 1;
       LIMB_NAMES.forEach((n, k) => { f.limbHp[n] = d.lh[k]; f.detached[n] = !!(d.dt & (1 << k)); f.disabled[n] = !!(d.ds & (1 << k)); });
       if (d.w.length < f.wounds.length) f.wounds = [];
       d.w.forEach((w, k) => {

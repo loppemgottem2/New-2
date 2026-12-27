@@ -38,6 +38,11 @@ export class TouchSticks {
     this.root.classList.toggle('sticks-on', on);
     this._layout();
   }
+  // ring round the sword knob: how much strength the arms have left (hidden while rested)
+  setArms(v) {
+    const k = Math.round(v * 20) / 20; if (k === this.arms) return; this.arms = k;
+    const st = this.sticks.sword.el.base; st.style.setProperty('--arms', k); st.classList.toggle('tired', k < 0.75); st.classList.toggle('worn', k < 0.3);
+  }
   // size the circles and remember where their centres are on screen (CSS places them,
   // including the phone's safe-area insets)
   _layout() {

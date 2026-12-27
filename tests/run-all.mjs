@@ -64,6 +64,16 @@ const groups = {
     check('6 s of small circles or wiggling barely scratches', Object.values(small).every((v) => v <= 25), small);
     check('6 s of real swings or thrusts does real damage', Object.values(big).every((v) => v >= 60), big);
   },
+  // drawing circles non-stop must not be a way to win: every size, speed and place on the stick
+  async circlesSmall() { await circles([0.05, 0.1, 0.2, 0.3], 4, 30); },
+  async circlesBig() { await circles([0.45, 0.65, 0.8, 1], 25, 100); },
+  async spam() {
+    const { rounds } = await import('./ladder.mjs');
+    for (const [who, foe, most] of [['c0.3', '3', 0.2], ['c0.7', '4', 0.25], ['strokes', '6', 0.4]]) { const r = rounds(who, foe, 14); check(`spamming (${who}) loses to a level ${foe} bot`, r.share <= most, { won: r.a, lost: r.b, draws: r.draw }); }
+  },
+  async ladderLow() { await ladder([['4', '1'], ['average', '1']]); },
+  async ladderMid() { await ladder([['7', '4'], ['7', 'novice']]); },
+  async ladderTop() { await ladder([['10', '7'], ['10', 'average'], ['10', '4']]); },
   async stabs() {
     const { makeWorld, Fighter } = await import('./harness.mjs');
     const { Combat } = await import('../js/combat.js');
@@ -96,6 +106,14 @@ const groups = {
     check('a round with no swords left still ends', m.scores[0] === 1 && t < 15, { scores: m.scores, secs: +t.toFixed(1) });
   },
 };
+async function circles(sizes, mean, worst) {
+  const { row } = await import('./circles.mjs');
+  for (const size of sizes) { const r = [1, 1.5, 2.2, 3.5].map((hz) => row(size, hz, false)), m = r.map((x) => Math.round(x.mean)); check(`6 s of circles of size ${size} do little`, Math.max(...m) <= mean && Math.max(...r.map((x) => x.worst.hp)) <= worst, { meanHpLost: m, worst: Math.max(...r.map((x) => x.worst.hp)) }); }
+}
+async function ladder(pairs) {
+  const { rounds } = await import('./ladder.mjs');
+  for (const [a, b] of pairs) { const r = rounds(a, b, 20); check(`level ${a} is clearly better than ${b}`, r.share >= 0.6, { won: r.a, lost: r.b, draws: r.draw, secsPerRound: Math.round(r.secs) }); }
+}
 async function match(a, b, seed) {
   const { botMatch } = await import('./botmatch.mjs');
   const r = botMatch(a, b, seed);

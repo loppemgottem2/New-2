@@ -2,7 +2,7 @@
 //  CONFIG.JS — every tunable number of Ragdoll Duelists in one place.
 // =====================================================================
 export const CONFIG = {
-  VERSION: '2.1.0',
+  VERSION: '2.2.0',
 
   PHYSICS: {
     STEP: 1 / 60,          // fixed simulation step (seconds)
@@ -52,25 +52,32 @@ export const CONFIG = {
     MASS: 1.4,
     AIM_RATE: 15,          // 1/s — how eagerly the arms follow the thumb
     AIM_ACCEL: 40,         // stick units/s^2 — a swing has to build up its speed: long strokes hit hard, short ones don't
+    TIRE: 0.05,            // strength used per metre the tip travels (a full swing is 3-4 m)
+    RECOVER: 1.1,          // strength won back per second with the blade at rest
+    REST_SPEED: 2.5,       // m/s — slower than this counts as resting
+    TIRED: 0.4,            // speed and weight left in arms that are worn out
     AIM_SPEED: 8,          // stick units/s — top swing speed (2 units = edge to edge)
     HIP_LEAD: 13,          // 1/s — how quickly hips and shoulders follow the thumb (they lead, the arms follow)
-    BODY_TURN: 0.85,        // rad the body turns into a full swing, each way
+    BODY_TURN: 0.95,        // rad the body turns into a full swing, each way
     THRUST_RATE: 9,        // 1/s — how fast the arms shoot forward
     LUNGE_SPEED: 1.7,      // m/s — step the whole body throws into a thrust
     LUNGE_TIME: 0.5,       // s
     SWING_STEP: 0.5,       // m/s — ... and into a full swing
-    LIN_STIFF: 4000,       // N/m pull of the arms toward the sword target position
-    LIN_DAMP: 45,
-    ANG_STIFF: 240,        // N m/rad pull toward the target sword orientation
-    ANG_DAMP: 50,
+    HOLD_RATE: 22,         // 1/s — how quickly the arms correct a blade that is off its path
+    CATCH_SPEED: 0.8,      // m/s and rad/s — but never faster than this (on top of the swing itself)
+    CATCH_SPIN: 2.5,
+    GRIP: 0.5,             // 0..1 how directly the muscles react (per physics step)
     MAX_FORCE: 420,
     MAX_TORQUE: 60,
   },
 
   COMBAT: {
     SLASH_SPEED: 3.5,      // m/s edge speed needed to bite into a limb (slower = just bumps)
-    SLASH_MASS: 1.2,       // kg behind the edge: how much energy a swing carries (1/2 m v^2)
-    STAB_MASS: 3.0,        // kg behind the point: arms and body follow a thrust
+    SLASH_MASS: 1.25,      // kg behind the edge in a full swing (blade, arms and body): energy = 1/2 m v^2
+    STAB_MASS: 3.0,        // kg behind the point of a real thrust: arms and body follow it
+    FLICK_MASS: 0.25,      // kg behind a flick of the wrists or a small circle: just the end of the blade
+    SKIN: 6,               // J an edge uses up to break the skin; with less it only bumps
+    SKIN_STAB: 2,          // J ... and a point
     STAB_PUSH: 50,         // N the arms can still lean on a thrust
     PRESS_ENERGY: 6,       // J a point that is already touching can be pushed in with
     STAB_SPEED: 2.2,       // m/s tip speed along the blade needed to start a stab
@@ -91,13 +98,19 @@ export const CONFIG = {
   },
 
   BOT: {
-    // per level 1..10 values are interpolated between these
-    REACTION: [0.62, 0.11],     // seconds before reacting to threats
-    AIM_NOISE: [0.55, 0.06],    // stick noise
-    BLOCK_CHANCE: [0.05, 0.85],
-    AGGRESSION: [0.35, 0.85],
-    SWING_SPEED: [0.45, 1.0],   // stick speed multiplier
-    SPACING: [0.3, 1.0],        // quality of distance management
+    // skill at level 1, 4, 7 and 10 (the levels between are blended); see bot.js, measured by tests/ladder.mjs
+    REACTION: [0.65, 0.42, 0.28, 0.1],    // s before he notices what you do
+    SHAKE: [0.7, 0.45, 0.28, 0.04],      // how unsteady his thumb is
+    PAUSE: [2.8, 1.6, 1.0, 0.1],        // s between two attacks
+    STROKE: [0.55, 0.31, 0.21, 0.06],     // s his thumb takes for a stroke (slow thumb = slow blade = little damage)
+    WINDUP: [0.8, 0.64, 0.54, 0.4],       // s he winds up before it (you see it coming)
+    LINGER: [0.9, 0.62, 0.48, 0.25],      // s he stays stretched out after an attack (that's when to hit him)
+    BLOCK: [0, 0.12, 0.25, 0.4],          // chance to answer an attack with the right guard
+    STOPTHRUST: [0, 0.3, 0.6, 1],        // ... or, against a chop, to stab first
+    COUNTER: [0, 0.12, 0.35, 1],         // strikes the moment you leave yourself open
+    CUNNING: [0, 0.22, 0.5, 1],          // picks the attack your blade doesn't cover
+    PACE: [0, 0.4, 0.6, 0.8],            // rests his arms until this much strength is back
+    FOOTWORK: [0, 0.2, 0.3, 0.1],        // steps out of reach between attacks and moves sideways
   },
 
   NET: {
