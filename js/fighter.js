@@ -372,7 +372,10 @@ export class Fighter {
     this.swTargetPos = this.swTargetPos || new V3(); this.swTargetQ = this.swTargetQ || new Quat();
     this.tipDir = new V3(0, 1, 0); this.prevTipDir = new V3(0, 1, 0); this.edgeDir = new V3(0, 0, 1);
     this.aim = { x: SWORD_GUARD.x, y: SWORD_GUARD.y, vx: 0, vy: 0, tx: SWORD_GUARD.x, ty: SWORD_GUARD.y }; // where the arms are swinging to (has weight)
-    this.poised = false;
+    this.lead = { x: SWORD_GUARD.x, y: SWORD_GUARD.y }; // hips and shoulders: they start a swing, the arms follow
+    this.effort = 0;                   // 0..1 how hard he is swinging right now
+    this.lunge = 0; this.wasOut = false; // s left of the step that goes into a thrust
+    this.poised = false; this.chamber = 0; this.pulling = false; this.rest = 0;
     this.reachOut = 0;                 // 0 = arms chambered, 1 = arms fully extended (thrust)
     this.moveVel = new V3();           // smoothed walking velocity
     this.bodyYaw = this.yaw; this.backing = false;
@@ -411,12 +414,23 @@ export class Fighter {
       a.x /= r; a.y /= r;
       const out = a.vx * a.x + a.vy * a.y; if (out > 0) { a.vx -= out * a.x; a.vy -= out * a.y; }
     }
+    // hips and shoulders go first and pull the arms after them
+    const b = this.lead, q = Math.min(1, C.HIP_LEAD * dt);
+    b.x += (tx - b.x) * q; b.y += (ty - b.y) * q;
+    this.effort += (Math.min(1, Math.hypot(a.vx, a.vy) / (C.AIM_SPEED * 0.75)) - this.effort) * Math.min(1, dt * 14);
     // thumb resting in the middle (not just passing through) = a thrust
     const moved = Math.hypot(tx - a.tx, ty - a.ty) / dt; a.tx = tx; a.ty = ty;
-    this.poised = Math.hypot(tx, ty) < 0.36 && moved < 1.2;
+    this.poisedT = Math.hypot(tx, ty) < 0.36 && moved < 1.2 ? (this.poisedT || 0) + dt : 0;
+    this.poised = this.poisedT > 0.09;
     // aim settled on it = push the point forward
     const still = 1 - smoothstep((Math.hypot(a.vx, a.vy) - 0.6) / 1.6);
-    const want = smoothstep((0.36 - Math.min(1, r)) / 0.24) * still;
+    // ... but only once the point has really come round to it
+    const axis = _a.set(0, 1, 0).applyQuat(this.sword.q), off = Math.acos(clamp(axis.dot(this.tipDir), -1, 1));
+    const lined = this.reachOut > 0.1 ? 1 : this.chamber < 0.82 || (this.lunge > 0 && this.foeGap > 1.5) ? 0 : (1 - smoothstep((off - (this.poisedT > 0.5 ? 0.14 : 0.06)) / 0.08)) * (1 - smoothstep((Math.hypot(tx - a.x, ty - a.y) - 0.09) / 0.05));
+    // after a hit the arms pull the sword back out, and draw back before thrusting again
+    if (this.pulling) this.rest = 0.7; else this.rest -= dt;
+    if (!this.poised) this.rest = Math.min(this.rest, 0.1);
+    const want = this.rest > 0 ? 0 : smoothstep((0.4 - Math.min(1, r)) / 0.12) * still * lined;
     this.reachOut += clamp(want - this.reachOut, -3.2 * dt, C.THRUST_RATE * dt);
   }
 
@@ -440,20 +454,37 @@ export class Fighter {
       .addScaled(R, st * Math.sin(phi)).addScaled(UP, st * cu).normalize();
     const dU = d.dot(UP), dR = d.dot(R), dF = d.dot(F);
     const thrust = instant ? 0 : this.reachOut;
+    this.chamber += ((this.poised && !instant ? 1 : 0) - this.chamber) * Math.min(1, dt * 12); // hilt drawn back beside the hip
+    const hip = this.chamber * (1 - thrust), near = this.near = this.opponent && !instant ? smoothstep((1.5 - Math.hypot(this.opponent.parts.torso.pos.x - torso.pos.x, this.opponent.parts.torso.pos.z - torso.pos.z)) / 0.3) : 0;
     const back = Math.max(0, -dF);                       // wound up behind the shoulder
     const high = back * Math.max(0, dU);
     // thumb in the middle: draw the hands back, ready to thrust. Slashing across: arms thrown out
-    const ahead = smoothstep((dF - 0.5) / 0.4) * (this.poised ? -0.12 : lerp(-0.08, 0.11, smoothstep((Math.hypot(this.aim.vx, this.aim.vy) - 0.8) / 2.5)));
+    const ahead = smoothstep((dF - 0.5) / 0.4) * lerp(lerp(-0.06, 0.20, this.effort), -0.27 - 0.12 * near, hip);
     // grip centre: in front of the belly, travelling with the blade
     const base = torso.pos;
     const P = this.swTargetPos.copy(base)
-      .addScaled(UP, -0.10 + 0.05 * Math.max(0, dU) + 0.62 * high + 0.10 * Math.abs(dR) + 0.05 * Math.max(0, -dU) + 0.15 * thrust)
-      .addScaled(F, 0.31 + ahead * (1 - thrust) + 0.20 * thrust + 0.04 * Math.max(0, -dU) - 0.06 * back)
-      .addScaled(R, 0.24 * dR - 0.02 * (1 - thrust));
+      .addScaled(UP, -0.10 + 0.05 * Math.max(0, dU) + 1.15 * high + 0.30 * Math.abs(dR) * (dU > -0.2 ? 1 : 0.4) * (1 - 0.6 * this.effort) + 0.05 * Math.max(0, -dU) + 0.15 * Math.max(thrust, this.chamber))
+      .addScaled(F, 0.31 + ahead * (1 - thrust) + 0.25 * thrust + 0.04 * Math.max(0, -dU) - 0.07 * Math.abs(dR) - 0.12 * back)
+      .addScaled(R, 0.40 * dR - 0.02 * (1 - thrust) + (0.05 + 0.15 * near) * hip);
     // keep within arm reach of both shoulders
     const sh = _a.copy(base).addScaled(UP, GEO.shoulderY - GEO.torsoY);
     const off = _b.subVectors(P, sh); const ol = off.len();
-    if (ol > 0.6) P.copy(sh).addScaled(off, 0.6 / ol);
+    if (ol > 0.62) P.copy(sh).addScaled(off, 0.62 / ol);
+    // the middle of the stick is the opponent's chest: point there from where the hilt is now
+    const foe = !instant && !this.fallen && !this.pedestal && this.opponent && this.opponent.parts.torso.pos;
+    if (foe) {
+      const to = _a.set(foe.x - P.x, foe.y + 0.06 - P.y, foe.z - P.z), gap = to.len();
+      const w = (1 - smoothstep((r - 0.36) / 0.3)) * smoothstep((gap - 0.45) / 0.3) * smoothstep((3.2 - gap) / 0.8);
+      if (w > 0) {
+        to.scale(1 / gap); if (to.dot(F) > 0.6) d.addScaled(to, w).addScaled(F, -w).normalize();
+      }
+      // a little above the middle = his head
+      const head = this.opponent.parts.head, up = this.chamber * smoothstep((this.aim.y - 0.1) / 0.08) * (1 - smoothstep((this.aim.y - 0.32) / 0.08)) * (1 - smoothstep((Math.abs(this.aim.x) - 0.1) / 0.12));
+      if (head && up > 0 && !this.opponent.detached.head) {
+        to.set(head.pos.x - P.x, head.pos.y - P.y, head.pos.z - P.z).normalize();
+        if (to.dot(F) > 0.5) d.lerp(to, up).normalize();
+      }
+    }
     // edge direction follows the motion of the tip
     this.prevTipDir.copy(this.tipDir);
     this.tipDir.copy(d);
@@ -482,11 +513,13 @@ export class Fighter {
     const X = _c.crossVectors(d, this.edgeDir).normalize();
     const Z = _a.crossVectors(X, d).normalize();
     this.swTargetQ.setFromBasis(X, d, Z);
-    // each hand must be able to reach its grip: pull the target in if not
+    // each hand must be able to reach its grip from where its shoulder has turned to
+    const across = new V3(-1, 0, 0).applyQuat(torso.q); across.y = 0;
+    if (across.lenSq() > 0.1) across.normalize(); else across.copy(R);
     const reach = GEO.uArmLen + GEO.fArmLen + GEO.handOff - 0.035;
     for (let it = 0; it < 3; it++) {
       for (const side of ['R', 'L']) {
-        const shoulder = _a.copy(base).addScaled(UP, GEO.shoulderY - GEO.torsoY).addScaled(R, (side === 'R' ? 1 : -1) * GEO.shoulderX);
+        const shoulder = _a.copy(base).addScaled(UP, GEO.shoulderY - GEO.torsoY).addScaled(across, (side === 'R' ? 1 : -1) * GEO.shoulderX);
         const gp = side === 'R' ? SWORD_GEO.gripR : SWORD_GEO.gripL;
         const grip = _b.copy(gp).sub(SWORD_GEO.gripCenter).applyQuat(this.swTargetQ).add(P);
         const dv = grip.sub(shoulder); const dl = dv.len();
@@ -596,7 +629,17 @@ export class Fighter {
     } else want.set(0, 0, 0);
     const legs = Math.min(this._legStrength('R'), this._legStrength('L'));
     want.scale(lerp(0.45, 1, legs));
-    const dv = want.sub(this.moveVel), m = dv.len(), maxD = FC.WALK_ACCEL * dt;
+    // the legs drive a thrust (a lunge) and step into a full swing, unless he's already close
+    const SC = CONFIG.SWORD, out = this.chamber > 0.6;
+    if (out && !this.wasOut) this.lunge = SC.LUNGE_TIME;
+    this.wasOut = out; this.lunge = this.pulling ? 0 : this.lunge - dt;
+    let accel = FC.WALK_ACCEL; this.foeGap = 0;
+    if (this.opponent && this.swordHeld && !this.pedestal && !this.fallen && legs > 0.9 && !this.backing) {
+      const o = this.opponent.parts.torso.pos, t = this.parts.torso.pos, gap = this.foeGap = Math.hypot(o.x - t.x, o.z - t.z);
+      const go = (this.lunge > 0 ? SC.LUNGE_SPEED : SC.SWING_STEP * smoothstep((this.effort - 0.6) / 0.3)) * smoothstep((gap - 0.75) / 0.3) * smoothstep((2.4 - gap) / 0.4);
+      if (go > 0.05) { want.x += Math.sin(this.facing) * go; want.z += Math.cos(this.facing) * go; accel = this.lunge > 0 ? 14 : 6; }
+    }
+    const dv = want.sub(this.moveVel), m = dv.len(), maxD = accel * dt;
     if (m > maxD) dv.scale(maxD / m);
     this.moveVel.add(dv);
     const yawWant = this.facing + turn;
@@ -762,11 +805,12 @@ export class Fighter {
     const F = this.heading(new V3()), R = new V3(-F.z, 0, F.x);
     const soft = 0.05 + 0.95 * this.brace; // limp while falling or lying down
     // desired torso orientation: upright, facing, leaning into acceleration and thrusts
-    const vd = this.moveVel;
+    const vd = this.desiredVel || this.moveVel, b = this.lead, arm = this.swordHeld ? 1 : 0;
     const velErr = new V3().subVectors(vd, this.comVel); velErr.y = 0;
-    const leanF = clamp(velErr.dot(F) * 0.07, -0.08, 0.12) + 0.03 + 0.2 * this.reachOut, leanR = clamp(velErr.dot(R) * 0.05, -0.08, 0.08);
-    // shoulders wind up and follow through with the blade
-    const twist = clamp(-this.aim.x * 0.34, -0.34, 0.34) * (this.swordHeld ? 1 : 0);
+    const leanF = clamp(velErr.dot(F) * 0.07, -0.08, 0.12) + 0.03 + 0.24 * this.reachOut + arm * (b.y > SWORD_GUARD.y ? -0.5 * (b.y - SWORD_GUARD.y) : 0.17 * (SWORD_GUARD.y - b.y)),
+      leanR = clamp(velErr.dot(R) * 0.05, -0.08, 0.08) + arm * 0.15 * b.x;
+    // the whole body winds up and turns through the swing, ahead of the blade
+    const twist = (-b.x * CONFIG.SWORD.BODY_TURN - 0.4 * this.chamber * (1 - this.reachOut) + 0.25 * this.reachOut) * arm;
     const torsoTarget = new Quat().setFromYaw(this.bodyYaw + twist);
     torsoTarget.premultiply(_q.setFromAxisAngle(R.x, R.y, R.z, -leanF)); // pitch forward about the right axis
     torsoTarget.premultiply(_q.setFromAxisAngle(F.x, F.y, F.z, leanR));
@@ -796,8 +840,9 @@ export class Fighter {
         // by _legPush, and the hip muscle holds the torso up against this leg.
         const ank = shin.localToWorld(_b.set(0, -GEO.shinLen / 2, 0), new V3());
         ank.y = GEO.ankleY;
-        ik2(hipPos, ank, GEO.thighLen, GEO.shinLen, F, d1, d2);
-        limbOrient(d1, d2, -1, F, qT, qS);
+        const K = _e.copy(F).scale(Math.cos(twist * 0.45)).addScaled(R, -Math.sin(twist * 0.45)); // knees and hips turn into the swing
+        ik2(hipPos, ank, GEO.thighLen, GEO.shinLen, K, d1, d2);
+        limbOrient(d1, d2, -1, K, qT, qS);
         hipJ.driveTarget.copy(torsoTarget);
         hipJ.groundChild = true;
         setDrive(hipJ, DRIVE_PARENT_WORLD, (FC.HIP_STIFF * k) / nStance, FC.HIP_DAMP, (FC.HIP_TORQUE * k) / nStance);
@@ -860,7 +905,8 @@ export class Fighter {
       power = Math.max(power, can);
     }
     if (!legs.length) return;
-    H = Math.min(H, FC.STAND_HEIGHT);
+    // the knees bend into a wind-up and sink with the blow
+    H = Math.min(H, FC.STAND_HEIGHT - (this.swordHeld ? 0.04 * Math.min(1, Math.abs(this.lead.x)) + 0.08 * this.effort + 0.05 * this.reachOut : 0));
     if (this.fallen) { H = Math.min(H, hipMid.y + 0.16); power *= this.gettingUp; }
     let Fy = m * (0.84 * G + 150 * (H - hipMid.y) - 20 * torso.vel.y);
     if (this.gait.hop > 0) Fy = m * G * 1.75;
@@ -873,8 +919,10 @@ export class Fighter {
     let ax, az; // wanted acceleration
     if (walking) { ax = (vd.x - v.x) * FC.WALK_GRIP; az = (vd.z - v.z) * FC.WALK_GRIP; }
     else {
-      const F = this.heading(_c);
-      ax = ((a.x + b.x) / 2 - 0.015 * F.x - this.com.x) * 24 - v.x * 8; az = ((a.z + b.z) / 2 - 0.015 * F.z - this.com.z) * 24 - v.z * 8;
+      // weight on the back foot while winding up, onto the front foot with the blow
+      const F = this.heading(_c), drive = this.swordHeld ? 0.10 * this.effort + 0.06 * this.reachOut - 0.06 * Math.min(1, Math.abs(this.lead.x)) - 0.015 : -0.015;
+      const side = this.swordHeld ? 0.035 * this.lead.x : 0; // right = (-F.z, F.x)
+      ax = ((a.x + b.x) / 2 + drive * F.x - side * F.z - this.com.x) * 24 - v.x * 8; az = ((a.z + b.z) / 2 + drive * F.z + side * F.x - this.com.z) * 24 - v.z * 8;
     }
     const h = Math.max(0.5, this.com.y), kk = h / G;
     let px = this.com.x - ax * kk, pz = this.com.z - az * kk; // where the floor pressure would have to be

@@ -140,6 +140,7 @@ class FighterView {
     }
     this.sword = this._makeSword(style);
     this.group.add(this.sword);
+    this._makeTrail();
     this.stumps = {};
     this.woundCount = 0;
   }
@@ -162,6 +163,39 @@ class FighterView {
     const pommel = new THREE.Mesh(R.geo.pommel, guardMat); pommel.position.y = S.pommelY + 0.025; pommel.castShadow = true; g.add(pommel);
     this.bloodOnBlade = 0;
     return g;
+  }
+
+  // A faint streak behind the front half of the blade. It only shows when the steel is really
+  // moving fast enough to cut well, and gets stronger with speed.
+  _makeTrail() {
+    const N = this.trailN = 10, geo = new THREE.BufferGeometry(), idx = [];
+    for (let i = 0; i < N - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(N * 8).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
+    geo.setIndex(idx);
+    this.trailMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    this.trailMesh.frustumCulled = false; this.trailMesh.visible = false;
+    this.group.add(this.trailMesh);
+    this.trail = [];
+  }
+
+  updateTrail(speed) {
+    const T = this.trail, N = this.trailN, s = this.sword;
+    const e = T.length === N ? T.pop() : { a: new THREE.Vector3(), b: new THREE.Vector3(), k: 0 };
+    e.a.set(0, SWORD_GEO.tipY * 0.45, 0).applyQuaternion(s.quaternion).add(s.position);
+    e.b.set(0, SWORD_GEO.tipY, 0).applyQuaternion(s.quaternion).add(s.position);
+    e.k = speed < 60 ? Math.min(1, Math.max(0, (speed - 7) / 11)) : 0;
+    T.unshift(e);
+    const P = this.trailMesh.geometry.attributes.position, C = this.trailMesh.geometry.attributes.color;
+    let any = false;
+    for (let i = 0; i < N; i++) {
+      const t = T[Math.min(i, T.length - 1)], w = t.k * (1 - i / (N - 1)) * 0.7;
+      if (w > 0.01) any = true;
+      P.setXYZ(i * 2, t.a.x, t.a.y, t.a.z); P.setXYZ(i * 2 + 1, t.b.x, t.b.y, t.b.z);
+      C.setW(i * 2, 0); C.setW(i * 2 + 1, w);
+    }
+    this.trailMesh.visible = any;
+    if (any) { P.needsUpdate = true; C.needsUpdate = true; }
   }
 
   // f: fighter-like {parts:{n:{pos,q}}, sword:{pos,q}, limbHp, detached, disabled, alive, wounds}

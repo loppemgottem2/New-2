@@ -121,7 +121,7 @@ class Session {
     this.views = [renderer.addFighterView(0), renderer.addFighterView(1)];
     renderer.effects.clear();
     this.severs = []; // {body, t}
-    this.tipPrev = [new V3(), new V3()]; this.swishCool = [0, 0];
+    this.tipPrev = [new V3(), new V3()]; this.swishCool = [0, 0]; this.swishTop = [0, 0];
     this.time = 0;
     this.woundCounts = [0, 0];
     this.lastState = '';
@@ -214,16 +214,17 @@ class Session {
       this.views[i].sync(F[i], interp);
       renderer.emitBleeding(F[i], this.views[i], dt, interp);
       // swish sounds from fast blades
-      const tip = F[i].sword.pos; // approximate with sword centre + orientation
       const q = interp ? interp.rot(F[i].sword) : F[i].sword.q;
       const p = interp ? interp.pos(F[i].sword) : F[i].sword.pos;
       const t = tmpV.set(0, SWORD_GEO.tipY, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
       const tx = p.x + t.x, ty = p.y + t.y, tz = p.z + t.z;
       const sp = Math.hypot(tx - this.tipPrev[i].x, ty - this.tipPrev[i].y, tz - this.tipPrev[i].z) / Math.max(dt, 1e-3);
       this.tipPrev[i].set(tx, ty, tz);
+      this.views[i].updateTrail(F[i].swordHeld ? sp : 0);
+      // one whoosh per swing, as loud as the blade really got
       this.swishCool[i] -= dt;
-      if (sp > 7.5 && sp < 60 && this.swishCool[i] <= 0 && F[i].swordHeld) { sound.swish(sp); this.swishCool[i] = 0.32; }
-      void tip;
+      if (sp < 60 && F[i].swordHeld) this.swishTop[i] = Math.max(this.swishTop[i], sp); else this.swishTop[i] = 0;
+      if (this.swishTop[i] > 7 && sp < this.swishTop[i] * 0.92) { if (this.swishCool[i] <= 0) { sound.swish(this.swishTop[i]); this.swishCool[i] = 0.25; } this.swishTop[i] = 0; }
     }
     renderer.effects.update(dt);
     renderer.updateClouds(dt);

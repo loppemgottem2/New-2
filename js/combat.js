@@ -6,11 +6,13 @@
 //              between that sword and that limb is switched off, and the
 //              blade is held in one fixed plane (slash) or on one fixed
 //              line (stab), stored relative to the limb.
-//    2. IN     Flesh pushes back with a real force. The momentum of the
-//              swing and the strength of the arms fight it, so how deep
-//              the blade gets is decided by how hard the hit was. Damage
-//              and bleeding grow faster and faster with depth.
-//    3. OUT    When the blade runs out of force it slides back out along
+//    2. IN     The blade arrives with the kinetic energy of its real speed
+//              at that spot (1/2 m v^2) and flesh uses it up: every
+//              centimetre costs energy and slows the blade down. Twice the
+//              speed = four times as deep. The thumb and the arms can't
+//              push it any further. Damage and bleeding grow faster and
+//              faster with depth.
+//    3. OUT    When the energy is used up it slides back out along
 //              the same plane / line. Nothing new gets hurt on the way.
 //    4. FREE   Once the blade has left the limb, collision comes back.
 //  Cut all the way through and the limb comes off (stump and limb both
@@ -26,19 +28,20 @@ const _a = new V3(), _b = new V3(), _c = new V3(), _d = new V3(), _e = new V3(),
 const _c1 = new V3(), _c2 = new V3(), _v1 = new V3(), _v2 = new V3(), _r1 = new V3(), _r2 = new V3(), _n = new V3(), _pi = new V3();
 
 // Per limb kind. hp / limb / bleed: total effect of a cut all the way through (bleed in hp/s).
-// cut / stab: newtons of resistance against the edge / the tip.
+// cut / stab: newtons of resistance against the edge / the tip (= joules per metre of depth).
 const KIND = {
-  torso: { hp: 75, limb: 125, bleed: 6.5, cut: 420, stabHp: 50, stab: 150 },
-  head:  { hp: 120, limb: 160, bleed: 7.0, cut: 330, stabHp: 100, stab: 190 },
-  arm:   { hp: 16, limb: 120, bleed: 2.6, cut: 150, stabHp: 12, stab: 90 },
-  hand:  { hp: 8, limb: 130, bleed: 1.6, cut: 120, stabHp: 7, stab: 80 },
-  leg:   { hp: 20, limb: 120, bleed: 3.2, cut: 230, stabHp: 15, stab: 110 },
-  foot:  { hp: 8, limb: 130, bleed: 1.6, cut: 140, stabHp: 6, stab: 80 },
+  torso: { hp: 85, limb: 125, bleed: 7.5, cut: 1000, stabHp: 60, stab: 250 },
+  head:  { hp: 130, limb: 170, bleed: 7.0, cut: 640, stabHp: 260, stab: 330 },
+  arm:   { hp: 20, limb: 120, bleed: 3.0, cut: 640, stabHp: 14, stab: 220 },
+  hand:  { hp: 9, limb: 130, bleed: 1.8, cut: 420, stabHp: 8, stab: 200 },
+  leg:   { hp: 24, limb: 120, bleed: 3.6, cut: 900, stabHp: 18, stab: 260 },
+  foot:  { hp: 9, limb: 130, bleed: 1.8, cut: 640, stabHp: 7, stab: 200 },
 };
 const STUMP_BLEED = { head: 0, arm: 3.2, hand: 1.7, leg: 4.2, foot: 1.8 };
 const HURT_CURVE = 1.4, BLEED_CURVE = 1.7; // damage ~ depth^1.4, bleeding ~ depth^1.7
 // heart: torso local position (character's left = +x local), radius
-const HEART = new V3(0.055, 0.07, 0.04), HEART_R = 0.065;
+const HEART = new V3(0.03, 0.08, 0.02), HEART_R = 0.06;
+const VITAL_R = 0.17, VITAL_MORE = 2.5; // a stab this near the heart (lungs, big vessels) hurts up to 3.5x as much
 
 // Push two bodies apart/together along dir so their relative speed there moves toward
 // `want`, using at most `force` newtons.
@@ -65,8 +68,18 @@ class Cut {
     this.progress = 0;     // m, deepest so far
     this.frac = 0;         // deepest so far as a fraction of the limb thickness
     this.speed = 0;        // how fast it is going deeper
+    this.power = null;     // {E}: joules left in this swing, shared by everything it is cutting
+    this.share = 1;        // speed at this spot of the blade compared to where the swing first bit
+    this.bite = 0;         // m/s the blade really had when it hit
     this.err = 0;          // how far the blade has been wrenched off its track
     this.age = 0; this.slow = 0; this.done = false; this.wound = null;
+  }
+  // One physics substep of the blade going deeper. It moves as fast as the energy that is
+  // left is good for, and the flesh takes `newtons` of it over the distance it really moved.
+  _plough(B, at, dir, speed, newtons, mass, h) {
+    const v = this.share * Math.sqrt((2 * this.power.E) / mass);
+    driveSpeed(this.sword, B, at, dir, speed, v, v < speed ? CONFIG.COMBAT.HOLD_FORCE * 4 : CONFIG.COMBAT.CARRY_FORCE, h);
+    if (speed > 0) this.power.E = Math.max(0, this.power.E - newtons * Math.min(v, speed) * h);
   }
   pullOut() { if (this.phase === 'in') this.phase = 'out'; }
   finish(why) { this.done = true; this.why = why; }
@@ -79,7 +92,7 @@ class Cut {
       if (frac > this.frac) { const from = this.frac; this.frac = Math.min(1, frac); this.cm.hurt(this, from, this.frac); }
       this.progress = Math.max(this.progress, this.depth);
       if (this.speed < CC.STUCK_SPEED) this.slow += dt; else this.slow = 0;
-      if (this.slow > CC.STUCK_TIME) this.pullOut();
+      if (this.slow > CC.STUCK_TIME || this.power.E <= 0) this.pullOut();
     }
     if (this.victim.detached[this.limb] || !this.attacker.swordHeld) return this.finish('gone');
     if (this.depth < (this.phase === 'out' ? -0.005 : -0.03)) return this.finish('out');
@@ -94,6 +107,7 @@ class SlashCut extends Cut {
     // the cutting plane = the plane of the blade when it bit, remembered in the limb frame
     this.nL = _a.set(1, 0, 0).applyQuat(sword.q).clone().applyQuatInv(body.q);
     this.swordPt = sword.worldToLocal(contactBlade, new V3());
+    this.edgeSign = edgeSign;
     // cutting direction: across the limb, in that plane, the way the edge is moving
     const axis = new V3().subVectors(body.capsules[0].wb, body.capsules[0].wa);
     const n = _a.set(1, 0, 0).applyQuat(sword.q);
@@ -104,7 +118,8 @@ class SlashCut extends Cut {
       if (u.lenSq() < 0.05) { u.subVectors(contactLimb, contactBlade); u.addScaled(axis, -u.dot(axis)); }
     }
     if (u.lenSq() < 1e-8) u.copy(n);
-    this.uL = u.normalize().applyQuatInv(body.q).clone();
+    this.startRaw = _d.subVectors(contactBlade, contactLimb).dot(u.normalize()) + this.r;
+    this.uL = u.applyQuatInv(body.q).clone();
   }
   solvePos(h) {
     const S = this.sword, Bd = this.body, CC = CONFIG.COMBAT;
@@ -127,15 +142,12 @@ class SlashCut extends Cut {
     closestSegSeg(blade.wa, blade.wb, lc.wa, lc.wb, _c1, _c2);
     const u = _e.copy(this.uL).applyQuat(Bd.q);
     S.pointVelocity(_c1, _v1); Bd.pointVelocity(_c1, _v2); _v1.sub(_v2);
-    const into = _v1.dot(u);
+    const into = _v1.dot(u); this.speedNow = into;
     if (this.phase === 'out') driveSpeed(S, Bd, _c1, u, into, Math.min(into, -CC.OUT_SPEED), CC.OUT_FORCE, h);
-    else if (into > 0) driveSpeed(S, Bd, _c1, u, into, 0, KIND[this.kind].cut * this.grip + into * CC.FLESH_DRAG, h);
+    else this._plough(Bd, _c1, u, into, KIND[this.kind].cut * (0.3 + 0.7 * (this.cover ?? 1)), CC.SLASH_MASS, h);
     // drawing the blade lengthwise through the wound rubs a little
     const y = _d.set(0, 1, 0).applyQuat(S.q);
     driveSpeed(S, Bd, _c1, y, _v1.dot(y), 0, 40, h);
-  }
-  get grip() { // resistance ramps up as the edge sinks in and is less when only the tip rakes across
-    return clamp(0.35 + this.depth / (this.r * 0.9), 0.35, 1) * (0.4 + 0.6 * (this.cover ?? 1));
   }
   update(dt) {
     const S = this.sword, Bd = this.body, CC = CONFIG.COMBAT;
@@ -143,7 +155,10 @@ class SlashCut extends Cut {
     closestSegSeg(blade.wa, blade.wb, lc.wa, lc.wb, _c1, _c2);
     const u = _e.copy(this.uL).applyQuat(Bd.q);
     const off = _d.subVectors(_c1, _c2);
-    this.depth = off.dot(u) + this.r;
+    // counted from where the edge really went in, not from the skin line it may already be behind
+    const raw = off.dot(u) + this.r;
+    if (this.raw0 === undefined) this.raw0 = clamp(this.startRaw, 0, 2 * this.r);
+    this.depth = raw - this.raw0;
     S.pointVelocity(_c1, _v1); Bd.pointVelocity(_c1, _v2);
     this.speed = _v1.sub(_v2).dot(u);
     // how much of the limb's width the blade covers (a cut with just the tip is a gash, not a chop)
@@ -154,7 +169,7 @@ class SlashCut extends Cut {
     if (this.kind === 'torso') { if (this.frac >= CC.TORSO_FATAL) this.cm.fatalTorso(this); }
     else if (this.frac >= CC.SEVER_DEPTH) { this.cm.sever(this.victim, this.limb); return this.finish('sever'); }
     // the edge has come out of the far side or slipped off the end of the limb
-    if (this.depth > 2 * this.r + SWORD_GEO.bladeR || _c1.distTo(_c2) > this.r + SWORD_GEO.bladeR + 0.03) this.finish('past');
+    if (raw > 2 * this.r + SWORD_GEO.bladeR || _c1.distTo(_c2) > this.r + SWORD_GEO.bladeR + 0.03) this.finish('past');
   }
 }
 
@@ -193,7 +208,7 @@ class StabCut extends Cut {
     S.pointVelocity(T, _v1); Bd.pointVelocity(T, _v2);
     const along = _v1.sub(_v2).dot(a);
     if (this.phase === 'out') driveSpeed(S, Bd, T, a, along, Math.min(along, -CC.OUT_SPEED_STAB), CC.OUT_FORCE, h);
-    else if (along > 0) driveSpeed(S, Bd, T, a, along, 0, KIND[this.kind].stab * clamp(0.4 + this.depth / 0.08, 0.4, 1) + along * CC.FLESH_DRAG, h);
+    else this._plough(Bd, T, a, along, KIND[this.kind].stab - CC.STAB_PUSH * this.attacker.reachOut, CC.STAB_MASS, h);
   }
   update(dt) {
     const S = this.sword, Bd = this.body;
@@ -255,9 +270,26 @@ export class Combat {
     if (!att || !vic || att === vic || !att.alive || !att.swordHeld) return true;
     if (vic.detached[body.limb]) return true;
     // one stab at a time per sword, max two cuts
-    let active = 0;
-    for (const ct of this.cuts) if (ct.sword === sword) { active++; if (ct.type === 'stab' || ct.body === body) return true; }
-    if (active >= 2 || (this.healed.get(World.pairKey(sword, body)) ?? -1) > this.time) return true;
+    let going = null;
+    for (const ct of this.cuts) if (ct.sword === sword) { if (ct.body === body) return true; if (!ct.done) going = !going || ct.phase === 'in' ? ct : going; }
+    // the blade is already inside this fighter: nothing else of him stops it. It either cuts
+    // this limb too, with what is left of the same swing, or slides past without touching.
+    if (going) {
+      if (going.victim !== vic) return true;
+      if (going.type === 'stab') { // out of the back of one limb and into the next
+        const bl = sword.capsules[0], tip = new V3(0, SWORD_GEO.tipY - 0.01, 0).applyQuat(sword.q).add(sword.pos);
+        if (going.phase === 'in' && going.power.E > 0.5 && swordPt.distTo(bl.wb) < 0.05) this._start(new StabCut(this, sword, body, tip), going.speed, 0, going);
+        else this._letPass(sword, body);
+        return false;
+      }
+      const cut = new SlashCut(this, sword, body, swordPt.clone(), limbPt.clone(), going.edgeSign);
+      sword.pointVelocity(swordPt, _v1); body.pointVelocity(swordPt, _v2);
+      const across = _v1.sub(_v2).dot(_e.copy(cut.uL).applyQuat(body.q));
+      if (going.phase === 'in' && across > 1) this._start(cut, across, 0, going);
+      else this._letPass(sword, body);
+      return false;
+    }
+    if ((this.healed.get(World.pairKey(sword, body)) ?? -1) > this.time) return true;
     // relative velocity of the blade at the contact
     sword.pointVelocity(swordPt, _v1); body.pointVelocity(swordPt, _v2);
     const v = _v1.sub(_v2);
@@ -271,18 +303,18 @@ export class Combat {
     const t = segL > 1e-6 ? _e.subVectors(swordPt, bl.wa).dot(Y) / segL : 0;
     const CC = CONFIG.COMBAT;
     const va = v.dot(Y), ve = v.dot(Z), vf = v.dot(X);
-    const yIn = Y.dot(into);
-    const fastStab = va > CC.STAB_SPEED && yIn > 0.3;
-    const thrust = att.reachOut || 0;
-    const pressStab = (thrust > 0.5 && va > 0.25 && yIn > 0.45) || (thrust > 0.25 && va > 0.1 && yIn > 0.7); // leaning on a thrust
-    if (t > 0.86 && (fastStab || pressStab)) {
+    const fastStab = va > CC.STAB_SPEED && Y.dot(into) > 0.45 && va > 0.7 * v.len();
+    const pointing = Y.dot(into) > 0.6 && att.poised, press = pointing && att.reachOut > 0.3 && va > 0; // point already on the skin: arms alone push it in a little
+    if (t > 0.86 && (fastStab || press)) {
       const tip = new V3(0, SWORD_GEO.tipY - 0.01, 0).applyQuat(sword.q).add(sword.pos);
-      this._start(new StabCut(this, sword, body, tip));
+      this._start(new StabCut(this, sword, body, tip), va, Math.max(press ? CC.PRESS_ENERGY : 0, 0.5 * CC.STAB_MASS * va * va));
       return false;
     }
     const edgeSign = Math.sign(ve) || 1;
-    if (Math.abs(ve) > CC.SLASH_SPEED && Math.abs(ve) > Math.abs(vf) * 1.1 && Z.dot(into) * edgeSign > 0.15) {
-      this._start(new SlashCut(this, sword, body, swordPt.clone(), limbPt.clone(), edgeSign));
+    if (!(pointing && t > 0.86) && Math.abs(ve) > CC.SLASH_SPEED && Math.abs(ve) > Math.abs(vf) * 1.1 && Z.dot(into) * edgeSign > 0.15) {
+      const cut = new SlashCut(this, sword, body, swordPt.clone(), limbPt.clone(), edgeSign);
+      const across = v.dot(_e.copy(cut.uL).applyQuat(body.q)); // only the speed across the limb cuts
+      this._start(cut, Math.max(0, across), 0.5 * CC.SLASH_MASS * across * across);
       return false;
     }
     // blunt hit with the flat or a slow edge
@@ -303,13 +335,22 @@ export class Combat {
     }
   }
 
-  _start(cut) {
+  _letPass(sword, body) {
+    const key = World.pairKey(sword, body);
+    if (this.world.ignore.has(key)) return;
+    this.world.ignore.add(key); this.separating.push({ sword, body, key });
+  }
+
+  // `same`: a cut of the same swing that is still going in; they share what is left of its energy
+  _start(cut, speed, joules, same) {
+    cut.power = same ? same.power : { E: joules }; cut.bite = speed;
+    if (same && cut.type === 'slash') cut.share = clamp((same.share * speed) / Math.max(0.5, same.speedNow ?? same.bite), 0.3, 1.6);
     this.cuts.push(cut);
     this.world.addConstraint(cut);
     cut.key = World.pairKey(cut.sword, cut.body);
     this.world.ignore.add(cut.key);
     const p = cut.entryWorld;
-    this.events.push({ type: cut.type === 'stab' ? 'stab' : 'slash', x: p.x, y: p.y, z: p.z, victim: cut.victim.id, limb: cut.limb });
+    this.events.push({ type: cut.type === 'stab' ? 'stab' : 'slash', x: p.x, y: p.y, z: p.z, victim: cut.victim.id, limb: cut.limb, power: Math.min(1, speed / 16) });
   }
 
   update(dt) {
@@ -334,9 +375,10 @@ export class Combat {
       }
       if (clear) { this.healed.set(s.key, this.time + CONFIG.COMBAT.REBITE_TIME); this.world.ignore.delete(s.key); this.separating.splice(i, 1); }
     }
-    // the arms go soft while the blade slides out, and take a moment to get going again
+    // the arms go soft while the blade is in someone (only its speed counts), and take a moment to get going again
     for (const f of this.fighters) {
-      const stuck = this.cuts.some((c) => c.attacker === f && c.phase === 'out');
+      const stuck = this.cuts.some((c) => c.attacker === f);
+      f.pulling = this.cuts.some((c) => c.attacker === f && c.type === 'stab' && c.phase === 'out');
       f.bind = stuck ? CONFIG.COMBAT.STUCK_ARMS : Math.min(1, f.bind + dt * 3.5);
     }
     // bleeding
@@ -375,12 +417,21 @@ export class Combat {
     }
     const e = cut.entryWorld;
     this.events.push({ type: 'cutting', x: e.x, y: e.y, z: e.z, amount: to - from, victim: f.id, limb: cut.limb });
-    this._hit(f, cut.limb, (stab ? K.stabHp : K.hp) * d, K.limb * d * (stab ? 0.8 : 1));
+    const vital = stab && cut.kind === 'torso' ? 1 + VITAL_MORE * clamp(1 - this.heartGap(cut) / VITAL_R, 0, 1) : 1;
+    if (vital > 1.5 && cut.wound) cut.wound.rate0 += K.bleed * b * 0.6 * (vital - 1);
+    this._hit(f, cut.limb, (stab ? K.stabHp : K.hp) * d * vital, K.limb * d * (stab ? 0.8 : 1));
+  }
+  // how close the part of the blade inside the torso gets to the heart
+  heartGap(cut) {
+    const tip = _a.copy(cut.tipLocal).applyQuat(cut.sword.q).add(cut.sword.pos);
+    const a = _b.set(0, 1, 0).applyQuat(cut.sword.q), h = cut.body.localToWorld(HEART, _c);
+    const back = clamp(_d.subVectors(tip, h).dot(a), 0, Math.max(0, cut.depth));
+    return tip.addScaled(a, -back).distTo(h);
   }
   vitals(cut, tip) {
     const f = cut.victim; if (!f.alive) return;
     const hit = cut.kind === 'head' ? cut.depth > CONFIG.COMBAT.HEAD_STAB_KILL * cut.r
-      : cut.kind === 'torso' && cut.body.worldToLocal(tip, _a).distTo(HEART) < HEART_R;
+      : cut.kind === 'torso' && this.heartGap(cut) < HEART_R;
     if (!hit) return;
     this.events.push({ type: 'vital', victim: f.id, x: tip.x, y: tip.y, z: tip.z });
     this.kill(f, cut.kind === 'head' ? 'head-stab' : 'heart');

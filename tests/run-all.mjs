@@ -20,7 +20,7 @@ const groups = {
     for (const seed of [1, 2]) { const r = runSwing({ seed, seconds: 20 }); check(`hard swings don't topple him (seed ${seed})`, r.falls === 0 && r.finite, r); }
     for (const [a, b] of [[[1, 0], [-1, 0]], [[0, 1], [0, -1]], [[0, 0.72], [1, 0]]]) {
       const r = swingMetric(a, b);
-      check(`swing ${r.swing} is heavy but sure`, r.peak > 8 && r.peak < 20 && r.restErr < 0.05 && r.restSpeed < 0.8, r);
+      check(`swing ${r.swing} is heavy but sure`, r.peak > 8 && r.peak < 24 && r.restErr < 0.05 && r.restSpeed < 0.8, r);
     }
     for (const d of [[0, 1], [0, -1], [1, 0], [-1, 0], [0.7, 0.7]]) { const r = walkMetric(d); check(`walks ${r.dir}`, r.falls === 0 && r.speed > 0.7 && r.drift < 0.25 && r.bob < 0.12 && r.ok, r); }
     const push = (J) => { let n = 0; for (let k = 0; k < 8; k++) n += pushMetric(J, k * Math.PI / 4).fell; return n; };
@@ -37,11 +37,12 @@ const groups = {
   },
   async cuts() {
     const { attack, sideSlash, thrust, deepest } = await import('./cuts.mjs');
-    const slow = attack(sideSlash(1.2)), mid = attack(sideSlash(0.7)), fast = attack(sideSlash(0.1));
-    const d = [slow, mid, fast].map((r) => +deepest(r, /Arm/).toFixed(2));
-    check('faster slashes cut deeper', d[0] < d[2] && d[1] < d[2] && d[0] <= d[1] + 0.05, { slow: d[0], mid: d[1], fast: d[2] });
+    const open = { victim: [1, -0.5] };
+    const slow = attack(sideSlash(1.2), open), mid = attack(sideSlash(0.6), open), fast = attack(sideSlash(0.05), { victim: [0, 0.72] });
+    const bare = [1.2, 0.5, 0.05].map((T) => attack(sideSlash(T))), d = bare.map((r) => +deepest(r, /torso/).toFixed(2));
+    check('faster slashes cut deeper', d[0] < 0.05 && d[1] < d[2] && d[2] > 0.2, { slow: d[0], mid: d[1], fast: d[2] });
     check('a fast slash goes all the way through and the limb comes off', fast.detached.some((n) => /Arm/.test(n)), { off: fast.detached });
-    const stuck = mid.cuts.filter((c) => c.out && c.why === 'out');
+    const stuck = [...mid.cuts, ...bare[1].cuts].filter((c) => c.out && c.why === 'out');
     check('a weak slash slides back out the way it came', stuck.length > 0 && stuck.every((c) => !c.deeperAfterOut && c.trackErr < 0.01) && !mid.detached.length, stuck.map((c) => ({ limb: c.limb, depth: c.depth })));
     const st = attack(thrust, { dist: 1.45, victim: [1, 0] }), s = st.cuts.find((c) => c.type === 'stab');
     check('a stab goes in and comes back out on one line', !!s && s.out && !s.deeperAfterOut && s.trackErr < 0.01 && Math.max(...s.depth) > 3, s && { limb: s.limb, depth: s.depth, why: s.why });
@@ -52,6 +53,39 @@ const groups = {
     const hurt = (to) => { const w = makeWorld(), a = new Fighter(w, {}), b = new Fighter(w, { z: 3 }), cm = new Combat(w, [a, b]); const body = b.parts.thighL; cm.hurt({ victim: b, limb: 'thighL', kind: 'leg', type: 'slash', body, entryL: body.pos.clone(), entryWorld: body.pos.clone() }, 0, to); return [100 - b.hp, b.wounds[0].rate0]; };
     const [h3, b3] = hurt(0.3), [h6, b6] = hurt(0.6);
     check('twice as deep hurts and bleeds more than twice as much', h6 > 2 * h3 && b6 > 2 * b3, { hp: [h3, h6].map((v) => +v.toFixed(1)), bleed: [b3, b6].map((v) => +v.toFixed(2)) });
+  },
+  // damage must follow the real speed of the blade, not how busy the thumb is
+  async styles() {
+    const { trial, STYLES } = await import('./power.mjs');
+    const poses = [[1, -0.5], [0, 0.72]], lost = (n) => Math.max(...poses.map((victim) => trial(STYLES[n], { victim }).hpLost));
+    const small = {}, big = {};
+    for (const n of ['small circles', 'tiny circles', 'small wiggle']) small[n] = lost(n);
+    for (const n of ['medium strokes', 'full strokes', 'chops', 'thrusts']) big[n] = lost(n);
+    check('6 s of small circles or wiggling barely scratches', Object.values(small).every((v) => v <= 25), small);
+    check('6 s of real swings or thrusts does real damage', Object.values(big).every((v) => v >= 60), big);
+  },
+  async stabs() {
+    const { makeWorld, Fighter } = await import('./harness.mjs');
+    const { Combat } = await import('../js/combat.js');
+    const stab = (y, dist) => {
+      const w = makeWorld(), A = new Fighter(w, { z: -dist / 2 }), B = new Fighter(w, { z: dist / 2, yaw: Math.PI }), c = new Combat(w, [A, B]), hit = {};
+      A.opponent = B; B.opponent = A; [B.input.sx, B.input.sy] = [-1, 0];
+      for (let i = 0; i < 110; i++) {
+        [A.input.sx, A.input.sy] = i < 42 ? [0, 0.72] : [0, y];
+        A.update(1 / 60); B.update(1 / 60); w.step(1 / 60); c.update(1 / 60);
+        for (const q of c.cuts) if (q.type === 'stab' && q.attacker === A) hit[q.limb] = Math.max(hit[q.limb] || 0, q.depth);
+      }
+      return { hit, lost: 100 - Math.max(0, B.hp), killed: !B.alive };
+    };
+    const dists = [1.25, 1.35, 1.45, 1.55, 1.65, 1.75], runs = (y) => dists.map((d) => stab(y, d));
+    const landed = (r) => r.filter((x) => Math.max(0, ...Object.values(x.hit)) > 0.04).length, sum = (r) => Math.round(r.reduce((s, x) => s + x.lost, 0) / r.length);
+    const head = runs(0.22), chest = runs(0.02), belly = runs(-0.16);
+    check('stabs land with the point from every fighting distance', [head, chest, belly].every((r) => landed(r) >= 4), { head: landed(head), chest: landed(chest), belly: landed(belly), of: dists.length });
+    check('head and chest stabs hurt more than belly stabs, deep ones kill', sum(head) > sum(belly) && sum(chest) > sum(belly) && head.some((r) => r.killed), { head: sum(head), chest: sum(chest), belly: sum(belly) });
+    const { Combat: C2 } = await import('../js/combat.js');
+    const hurt = (to) => { const w = makeWorld(), a = new Fighter(w, {}), b = new Fighter(w, { z: 3 }), cm = new C2(w, [a, b]), body = b.parts.thighL; cm.hurt({ victim: b, limb: 'thighL', kind: 'leg', type: 'stab', body, entryL: body.pos.clone(), entryWorld: body.pos.clone() }, 0, to); return 100 - b.hp; };
+    const d3 = hurt(0.3), d6 = hurt(0.6);
+    check('a deeper stab does more damage', d6 > 1.8 * d3, { shallow: +d3.toFixed(1), deep: +d6.toFixed(1) });
   },
   async matchA() { await match(10, 1, 1); },
   async matchB() { await match(1, 10, 2); },

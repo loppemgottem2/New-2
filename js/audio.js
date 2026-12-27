@@ -49,7 +49,7 @@ export class Sound {
   }
   swish(speed) {
     if (!this.ctx) return;
-    const g = Math.min(0.35, 0.05 + speed * 0.02);
+    const g = Math.min(0.5, 0.02 + Math.max(0, speed - 6) * 0.03);
     this._noise(0.22, 'bandpass', 500 + speed * 60, 1.6, g, 0.03, 1800 + speed * 80);
   }
   slash(amount = 0.5) {

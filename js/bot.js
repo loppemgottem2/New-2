@@ -138,9 +138,9 @@ export class Bot {
     const rnd = this.rng;
     const k = this.k;
     // swing speed: low levels are slow (slow edges often fail to cut)
-    this.swingSpeedNow = lerp(0.55, 1.15, this.swingSpeed) * (0.85 + rnd() * 0.3);
-    const strike = lerp(0.42, 0.2, k);    // seconds for the cutting part of the swing
-    const wind = lerp(0.65, 0.36, k); // the arms need this long to get the sword there
+    this.swingSpeedNow = lerp(0.7, 1.05, this.swingSpeed) * (0.9 + rnd() * 0.2);
+    const strike = lerp(0.5, 0.1, k);     // seconds the thumb takes for the cutting part: slower = less speed = shallow cuts
+    const wind = lerp(0.7, 0.45, k);      // the body needs this long to wind up
     // where is the opponent's blade? a raised guard covers the head and chest,
     // a lowered one leaves the top open. Good bots attack where the blade isn't.
     const guardHigh = seen.tip.y > seen.pos.y + 0.25;
@@ -154,7 +154,7 @@ export class Bot {
     const G = [SWORD_GUARD.x, SWORD_GUARD.y];
     const path = (wp) => { const pts = [[0, G[0], G[1]]]; let t = 0; for (const [dt, x, y] of wp) { t += dt; pts.push([t, x, y]); } return pts; };
     const slash = (dir, y) => path([[wind, dir * 0.95, y + 0.15], [0.08, dir * 0.95, y + 0.12], [strike, -dir * 0.95, y]]);
-    const stab = (aimY) => path([[wind * 0.8, 0, aimY + 0.45], [wind * 0.2, 0, aimY + 0.38], [strike * 0.6, 0, aimY], [0.6, 0, aimY]]);
+    const stab = (aimY) => path([[wind * 0.5, 0, 0.6], [0.12, 0, aimY], [0.75, 0, aimY]]); // rest the thumb in the middle: draw back, line up, lunge
     let pts;
     switch (kind) {
       case 'slashRL': pts = slash(1, 0.1); break;
@@ -166,10 +166,10 @@ export class Bot {
       case 'diagL': pts = path([[wind, -0.72, 0.68], [0.08, -0.72, 0.68], [strike, 0.6, -0.6]]); break;
       case 'low': { const sg = rnd() < 0.5 ? 1 : -1; pts = slash(sg, -0.48); break; }
       case 'stabLow': pts = stab(-0.16); break;
-      case 'stabHead': pts = stab(0.14); break;
+      case 'stabHead': pts = stab(0.25); break;
       default: pts = stab(0.0); // stab at the chest
     }
-    pts.push([pts[pts.length - 1][0] + 0.12, pts[pts.length - 1][1], pts[pts.length - 1][2]]); // follow through
+    if (!kind.startsWith('stab')) pts.push([pts[pts.length - 1][0] + 0.42, pts[pts.length - 1][1], pts[pts.length - 1][2]]); // follow through: the blade arrives later than the thumb
     pts.push([pts[pts.length - 1][0] + 0.3, G[0], G[1]]);
     this.plan = { kind, pts, t: 0 };
   }

@@ -2,7 +2,7 @@
 //  CONFIG.JS — every tunable number of Ragdoll Duelists in one place.
 // =====================================================================
 export const CONFIG = {
-  VERSION: '2.0.0',
+  VERSION: '2.1.0',
 
   PHYSICS: {
     STEP: 1 / 60,          // fixed simulation step (seconds)
@@ -27,11 +27,11 @@ export const CONFIG = {
     WALK_SPEED: 1.4,      // m/s at full stick, going forward
     SIDE_SPEED: 0.85,       // ... fraction of that when circling
     BACK_SPEED: 0.8,       // ... and when backing off
-    WALK_ACCEL: 3.0,       // m/s^2 — how quickly the wanted walking velocity changes
+    WALK_ACCEL: 2.6,       // m/s^2 — how quickly the wanted walking velocity changes
     HIP_TURN: 0.65,         // how far the hips turn into sideways movement (0..1)
     STEP_TIME: 0.30,       // seconds per step while walking
     STEP_AHEAD: 0.15,      // how much of a step the foot lands ahead (0.5 = coasting, less = pushes on)
-    STEP_FEEDBACK: 0.45,   // s — how much farther a foot reaches per m/s of unwanted speed
+    STEP_FEEDBACK: 0.2,    // s — how much farther a foot reaches per m/s of unwanted speed
     STAND_HEIGHT: 0.90,    // hip joint height while standing (knees slightly bent)
     TURN_RATE: 4.0,        // rad/s facing turn speed
     STEP_LIFT: 0.06,       // m — how high the swinging foot is lifted
@@ -51,26 +51,35 @@ export const CONFIG = {
   SWORD: {
     MASS: 1.4,
     AIM_RATE: 15,          // 1/s — how eagerly the arms follow the thumb
-    AIM_ACCEL: 75,         // stick units/s^2 — how fast a swing builds up speed
-    AIM_SPEED: 5.4,        // stick units/s — top swing speed (2 units = edge to edge)
-    THRUST_RATE: 8,        // 1/s — how fast the arms shoot forward
-    LIN_STIFF: 3000,       // N/m pull of the arms toward the sword target position
+    AIM_ACCEL: 40,         // stick units/s^2 — a swing has to build up its speed: long strokes hit hard, short ones don't
+    AIM_SPEED: 8,          // stick units/s — top swing speed (2 units = edge to edge)
+    HIP_LEAD: 13,          // 1/s — how quickly hips and shoulders follow the thumb (they lead, the arms follow)
+    BODY_TURN: 0.85,        // rad the body turns into a full swing, each way
+    THRUST_RATE: 9,        // 1/s — how fast the arms shoot forward
+    LUNGE_SPEED: 1.7,      // m/s — step the whole body throws into a thrust
+    LUNGE_TIME: 0.5,       // s
+    SWING_STEP: 0.5,       // m/s — ... and into a full swing
+    LIN_STIFF: 4000,       // N/m pull of the arms toward the sword target position
     LIN_DAMP: 45,
     ANG_STIFF: 240,        // N m/rad pull toward the target sword orientation
     ANG_DAMP: 50,
-    MAX_FORCE: 280,
+    MAX_FORCE: 420,
     MAX_TORQUE: 60,
   },
 
   COMBAT: {
-    SLASH_SPEED: 2.4,      // m/s edge speed needed to bite into a limb (slower = just bumps)
-    STAB_SPEED: 1.6,       // m/s tip speed along the blade needed to start a stab
-    FLESH_DRAG: 3,         // 1/s — extra resistance that grows with blade speed
+    SLASH_SPEED: 3.5,      // m/s edge speed needed to bite into a limb (slower = just bumps)
+    SLASH_MASS: 1.2,       // kg behind the edge: how much energy a swing carries (1/2 m v^2)
+    STAB_MASS: 3.0,        // kg behind the point: arms and body follow a thrust
+    STAB_PUSH: 50,         // N the arms can still lean on a thrust
+    PRESS_ENERGY: 6,       // J a point that is already touching can be pushed in with
+    STAB_SPEED: 2.2,       // m/s tip speed along the blade needed to start a stab
     STUCK_SPEED: 0.3,      // m/s — slower than this and the blade has run out of force
     STUCK_TIME: 0.06,      // s — ... for this long, then it starts sliding back out
     OUT_SPEED: 0.8,        // m/s — how fast a slash slides back out of the wound
     OUT_SPEED_STAB: 1.5,   // m/s — and a stab, back along its line
-    OUT_FORCE: 260,        // N available to slide it out
+    OUT_FORCE: 420,        // N available to slide it out
+    CARRY_FORCE: 500,      // N with which the moving blade shoves limbs that try to stop it
     HOLD_FORCE: 2600,      // N with which the wound keeps the blade in its plane / on its line
     HOLD_TORQUE: 150,      // N m ... and at its angle
     STUCK_ARMS: 0.22,      // arm strength left while the blade is sliding out
@@ -78,7 +87,7 @@ export const CONFIG = {
     SEVER_DEPTH: 0.93,     // fraction of the limb thickness that has to be cut to chop it off
     TORSO_FATAL: 0.55,     // a slash this deep into the torso is fatal
     BLEED_DECAY: 7.0,      // seconds time-constant for wounds to clot
-    HEAD_STAB_KILL: 0.45,  // fraction of head radius a stab must reach to kill
+    HEAD_STAB_KILL: 0.6,   // fraction of head radius a stab must reach to kill
   },
 
   BOT: {
